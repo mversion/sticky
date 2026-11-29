@@ -36,6 +36,8 @@ struct Popup {
     open: String,
     /// Set once you drag the pop-up: it leaves the stack and stays where you put it
     dragged: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When it came on screen, or the mouse last left it (the home-alert close timer)
+    shown: chrono::DateTime<Local>,
 }
 
 const W: f32 = 400.0;
@@ -106,6 +108,7 @@ pub fn run(id: u64, _slot: i32, was: i64) {
                 live_auto: !item.live.is_empty() && (Local::now() - item.created).num_minutes() < 10,
                 open: item.open.clone(),
                 dragged,
+                shown: Local::now(),
             }))
         }),
     );
@@ -441,6 +444,19 @@ impl eframe::App for Popup {
             self.last_h = h;
             // the stack keeper moves it to fit its new height
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(W, h)));
+        }
+        // a home alert (printer, doorbell, Home Assistant, webhook) closes itself after a while;
+        // chat alerts and your own reminders wait for you. The mouse on it holds the timer.
+        let mins = self.settings.alert_close_minutes as i64;
+        if alert && mins > 0 && !self.open.starts_with("beeper:") && !close {
+            if ctx.input(|i| i.pointer.has_pointer()) {
+                self.shown = Local::now();
+            } else if Local::now() - self.shown >= chrono::Duration::minutes(mins) {
+                self.settings.alert_close_minutes = 0; // once: it may draw again before it goes
+                store::log(&format!("alert closed itself after {mins} min"), self.id, &self.text);
+                store::close_alert(self.id);
+                close = true;
+            }
         }
         if close {
             ctx.send_viewport_cmd(ViewportCommand::Close);

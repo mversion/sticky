@@ -91,6 +91,11 @@ An alert isn't a task: **Close** (or ticking it in the list) removes it rather t
 done. Pop-ups stack in the corner from Settings, oldest nearest the corner; when one closes the
 others slide along to fill the gap. Drag one away and it stays where you put it.
 
+Home alerts (the printer, the doorbell, Home Assistant automations, webhooks and `sticky alert`)
+close themselves after 5 minutes on screen, so you don't come back to a pile of them. The mouse
+on a pop-up holds the timer. Change the time, or 0 to keep them, in Settings > Reminders >
+Close home alerts after. Chat alerts and your own reminders always wait for you.
+
 ## Chat alerts through Beeper
 
 Sticky can pop up new messages from chats on any network Beeper Desktop has (Slack, WhatsApp,

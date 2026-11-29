@@ -32,6 +32,9 @@ pub struct Settings {
     pub remind_when_timed: bool,
     pub default_time: String,
     pub snooze_minutes: u32,
+    /// Alerts from the printer, doorbell, Home Assistant and webhooks close themselves after
+    /// this many minutes on screen (0 = never). Chat alerts always wait for you.
+    pub alert_close_minutes: u32,
     pub sound: bool,
     pub sound_name: String,
     pub sound_repeat: bool,
@@ -124,6 +127,7 @@ impl Default for Settings {
             remind_when_timed: true,
             default_time: "09:00".into(),
             snooze_minutes: 10,
+            alert_close_minutes: 5,
             sound: true,
             sound_name: "alarm".into(),
             sound_repeat: false,
@@ -216,6 +220,7 @@ pub const META: &[Meta] = &[
     Meta { key: "remind_when_timed", section: "Reminders", label: "Pop up whenever a time is given", help: "\"Call Bob at 3pm\" pops up at 3pm even without \"remind me\".", keywords: "alarm notification alert automatic" },
     Meta { key: "default_time", section: "Reminders", label: "Time for day-only reminders", help: "\"Remind me Friday to pay rego\" pops up at this time (HH:MM).", keywords: "morning default alarm" },
     Meta { key: "snooze_minutes", section: "Reminders", label: "Snooze length (minutes)", help: "What the Snooze button on a pop-up uses.", keywords: "delay later postpone" },
+    Meta { key: "alert_close_minutes", section: "Reminders", label: "Close home alerts after (minutes)", help: "Printer, doorbell, Home Assistant and webhook pop-ups close themselves after this long on screen, unless the mouse is on them. Chat alerts and your own reminders stay until you act. 0 keeps them all.", keywords: "auto close dismiss timeout expire disappear alert printer doorbell webhook home assistant" },
     Meta { key: "sound", section: "Reminders", label: "Play a sound", help: "Plays when a reminder pops up. Test plays it now.", keywords: "audio chime beep noise mute alarm ring volume" },
     Meta { key: "sound_boost", section: "Reminders", label: "Alarm loudness", help: "Makes the sound louder than the file itself (x1 is as recorded). Windows' volume still applies.", keywords: "volume loud louder boost quiet hear audio gain" },
     Meta { key: "sound_duck", section: "Reminders", label: "Turn other sounds down while it plays", help: "Music and videos drop to a fifth of their volume while the alarm sounds, then come back.", keywords: "music spotify duck lower quiet volume mute audio" },

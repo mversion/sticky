@@ -258,6 +258,10 @@ fn control(ui: &mut egui::Ui, pal: &Pal, key: &str, s: &mut Settings) {
         "snooze_minutes" => {
             ui.add(egui::DragValue::new(&mut s.snooze_minutes).range(1..=720).suffix(" min"));
         }
+        "alert_close_minutes" => {
+            let suffix = if s.alert_close_minutes == 0 { " (never)" } else { " min" };
+            ui.add(egui::DragValue::new(&mut s.alert_close_minutes).range(0..=720).suffix(suffix));
+        }
         "popup_corner" => {
             for (k, l) in [("center", "Centre"), ("top-right", "Top right"), ("bottom-right", "Bottom right")] {
                 ui.selectable_value(&mut s.popup_corner, k.to_string(), l);
