@@ -198,7 +198,7 @@ pub struct Meta {
     pub keywords: &'static str,
 }
 
-pub const SECTIONS: [&str; 9] = ["General", "Appearance", "Tasks", "Reminders", "Home Assistant", "Chat alerts", "Sticky note", "Updates", "Data"];
+pub const SECTIONS: [&str; 10] = ["General", "Sync", "Appearance", "Tasks", "Reminders", "Home Assistant", "Chat alerts", "Sticky note", "Updates", "Data"];
 
 pub const META: &[Meta] = &[
     Meta { key: "hotkey", section: "General", label: "Quick-add hotkey", help: "Opens the quick-add box from anywhere. Example: Ctrl+Alt+N, Win+Shift+Space.", keywords: "shortcut keyboard key global launch open" },
@@ -207,6 +207,7 @@ pub const META: &[Meta] = &[
     Meta { key: "window_screen", section: "General", label: "Open Sticky on", help: "The screen quick add, the main window and the \"Added\" flash appear on.", keywords: "monitor display screen launch position where main primary second mouse" },
     Meta { key: "close_capture_after_add", section: "General", label: "Close quick add after adding", help: "Off keeps the box open so you can add several in a row.", keywords: "capture enter multiple" },
     Meta { key: "capture_shows_list", section: "General", label: "Show what's next under quick add", help: "Lists your top open items under the box so you can tick them off.", keywords: "capture list upcoming preview" },
+    Meta { key: "sync", section: "Sync", label: "Sync across devices", help: "Sign in with Google to keep your tasks, notes and folders the same on every PC and the Sticky phone app. Changes go up within seconds and come down within half a minute. Home alerts stay on the PC that showed them.", keywords: "sync cloud google gmail account sign in login phone android mobile backup devices share server" },
     Meta { key: "theme", section: "Appearance", label: "Theme", help: "Colours for every Sticky window.", keywords: "dark light colour color mode midnight graphite paper sticky system" },
     Meta { key: "accent", section: "Appearance", label: "Accent colour", help: "Highlights, the checkbox tick and today's times.", keywords: "colour color highlight brand" },
     Meta { key: "font_scale", section: "Appearance", label: "Text size", help: "Scales all text.", keywords: "font zoom bigger smaller size" },

@@ -62,6 +62,7 @@ pub struct MainApp {
     pub(super) new_cat: String,
     pub(super) ha: super::settings_view::HaUi,
     pub(super) beeper: super::settings_view::BeeperUi,
+    pub(super) sync: super::settings_view::SyncUi,
     frames: u32,
     /// Sidebar: the name being typed for a new folder, and a folder being renamed (old, new).
     new_folder: Option<String>,
@@ -133,6 +134,7 @@ pub fn run(mode: &str) {
                 new_cat: String::new(),
                 ha: Default::default(),
                 beeper: Default::default(),
+                sync: Default::default(),
                 frames: 0,
                 new_folder: None,
                 renaming: None,

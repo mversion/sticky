@@ -17,6 +17,7 @@
 //!   sticky uninstall [--quiet]   remove it (Settings > Apps runs this)
 
 mod beeper;
+mod sync;
 mod daemon;
 mod ha;
 mod icon;
@@ -75,6 +76,18 @@ fn main() {
         "log" => daemon::open_ui("log"),
         "daemon" => daemon::run(),
         "alert" => alert(&args[1..]),
+        // sync with the server now (the helper also does it by itself)
+        "sync" => match sync::sync_once() {
+            Ok((a, b)) => println!("synced: {a} sent, {b} received"),
+            Err(e) => eprintln!("sync failed: {e}"),
+        },
+        // for testing against a server started with STICKY_DEV_LOGIN=1
+        "sync-dev-login" if std::env::var_os("STICKY_SYNC_DEV").is_some() => {
+            match sync::dev_sign_in(args.get(1).map(String::as_str).unwrap_or(""), args.get(2).map(String::as_str).unwrap_or("")) {
+                Ok(e) => println!("signed in as {e}"),
+                Err(e) => eprintln!("sign-in failed: {e}"),
+            }
+        }
         // for trying things out: run only the chat alerts, in the foreground
         "beeper-watch" => {
             beeper::start();
@@ -108,6 +121,11 @@ fn main() {
         }
         "add" => add(rest.trim().trim_matches('"').trim()),
         // used by the desk dashboard tile
+        "delete" => {
+            if let Some(id) = args.get(1).and_then(|s| s.parse().ok()) {
+                store::delete(id);
+            }
+        }
         "done" | "undo" => {
             if let Some(id) = args.get(1).and_then(|s| s.parse().ok()) {
                 store::set_done(id, cmd == "done");

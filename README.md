@@ -109,19 +109,37 @@ from someone else pops up as an alert with **Open in Beeper**; several at once c
 A chat added later starts from then, and messages that arrived while the PC was off pop up when
 the helper starts. Beeper has to be running on this PC.
 
+## Sync across devices
+
+Settings > Sync > **Sign in with Google** keeps your tasks, notes and folders the same on every PC
+and the phone app. Your browser opens Google's account picker; Sticky catches the answer on a
+local port and hands the one-time code to the sync server, which signs you in (the Google app
+secret stays on the server). The session is stored encrypted with Windows DPAPI.
+
+- A change here goes up within seconds; changes made elsewhere come down within 30 seconds.
+- Each item and each folder syncs on its own, and the newest change wins. Deletes carry across.
+- Signing in on a second PC merges its items and folders with what's already there.
+- Home alerts (printer, doorbell, Home Assistant, chats) stay on the PC that showed them.
+- Sign out keeps everything on this PC; it just stops syncing.
+
+The server is in [`server/`](server/README.md): a small Rust service with SQLite, run in Docker at
+home and published as `sticky.mversion.com`. Only Google accounts on its allowed list can sign in,
+and each account has its own items.
+
 ## How it's built
 
 One small exe (about 6 MB) that runs in roles, so nothing heavy stays in memory:
 
 | Role | Memory | Runs |
 |---|---|---|
-| `daemon`: tray, hotkey, reminder clock, update check, Home Assistant connection, chat alerts | about 2 MB private | always (HKCU Run key `Sticky`) |
+| `daemon`: tray, hotkey, reminder clock, update check, sync, Home Assistant connection, chat alerts | about 2 MB private | always (HKCU Run key `Sticky`) |
 | `ui`: quick add and the main window | about 65 MB, mostly the GL driver | while open |
 | `popup`: a reminder | about 65 MB | until you act on it |
 | `note`: the desktop sticky note | about 65 MB | only if turned on |
 
 Data lives in `%USERPROFILE%\.sticky`: `items.json` (all items; other tools can read it),
-`log.jsonl` (activity) and `settings.json` (hand edits apply within a second). It is kept out of
+`log.jsonl` (activity), `settings.json` (hand edits apply within a second) and `sync.json` (who's
+signed in and how far this PC has synced). It is kept out of
 AppData on purpose, because packaged (MSIX) apps that start Sticky get their own copy of AppData.
 
 ### Commands
@@ -134,6 +152,7 @@ sticky kite [keyword]       add the Kite runner     sticky update           inst
 sticky setup                installer window        sticky install          install without a window
 sticky uninstall [--quiet]  remove it               sticky version
 sticky alert <text> [--detail <text>] [--picture <file>]   pop up an alert now
+sticky delete <id>          delete an item          sticky sync             sync now
 ```
 
 ### Developing
@@ -151,6 +170,8 @@ send a print alert as soon as it connects. `STICKY_SETTINGS_SEARCH=<words>` pre-
 search and `STICKY_EDIT=<id>` opens that item's details pane, and `STICKY_NO_FOCUS=1` opens windows
 without taking keyboard focus (for screenshots), `STICKY_MUTE=1` plays no sounds and
 `STICKY_FAKE_DOORBELL=1` makes the helper act as if the doorbell was pressed once it connects.
+For sync tests, run the server locally with `STICKY_DEV_LOGIN=1` and sign a test data folder in
+with `STICKY_SYNC_DEV=1 sticky sync-dev-login <server> <email>`.
 
 ### Releasing
 

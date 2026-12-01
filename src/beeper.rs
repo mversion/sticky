@@ -358,12 +358,12 @@ pub fn connect() -> Result<String, String> {
     tok["access_token"].as_str().map(str::to_string).ok_or_else(|| "Beeper sent no token".into())
 }
 
-fn query_params(q: &str) -> HashMap<String, String> {
+pub(crate) fn query_params(q: &str) -> HashMap<String, String> {
     q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (dec(k), dec(v))).collect()
 }
 
 /// Percent-encode everything but the unreserved characters.
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -375,7 +375,7 @@ fn enc(s: &str) -> String {
     out
 }
 
-fn dec(s: &str) -> String {
+pub(crate) fn dec(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -397,7 +397,7 @@ fn dec(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn random_hex(len: usize) -> String {
+pub(crate) fn random_hex(len: usize) -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut out = String::new();
     while out.len() < len {
@@ -410,7 +410,7 @@ fn random_hex(len: usize) -> String {
     out
 }
 
-fn b64url(data: &[u8]) -> String {
+pub(crate) fn b64url(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for ch in data.chunks(3) {

@@ -174,6 +174,16 @@ pub fn post(url: &Url, path: &str, token: Option<&str>, kind: &str, body: &[u8])
     }
 }
 
+/// Any request, giving back the status code and body whatever the code (for APIs whose errors
+/// carry a message).
+pub fn request(url: &Url, method: &str, path: &str, token: Option<&str>, kind: &str, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
+    let r = open(url, method, path)?;
+    let head = if kind.is_empty() { auth_header(token) } else { format!("Content-Type: {kind}\r\n{}", auth_header(token)) };
+    let code = send(&r, &head, body)?;
+    let reply = read_all(&r, 40 << 20)?;
+    Ok((code, reply))
+}
+
 /// GET any absolute URL, with the token only when it goes to `trusted`.
 pub fn get_any(full: &str, trusted: &Url, token: &str) -> Result<Vec<u8>, String> {
     if full.starts_with('/') {

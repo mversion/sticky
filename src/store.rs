@@ -135,6 +135,51 @@ pub struct Item {
     /// Where the alert's Open button goes: "beeper:<chat id>" opens that chat in Beeper.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub open: String,
+    /// Sync: the item's id on every device (empty for alerts, which stay on this PC).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    /// Sync: when it last changed, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub updated: i64,
+    /// Sync: changed here and not yet sent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dirty: bool,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A synced item deleted here, still to be sent so other devices drop it too.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Gone {
+    pub uid: String,
+    pub at: i64,
+}
+
+pub fn now_ms() -> i64 {
+    Local::now().timestamp_millis()
+}
+
+/// A new sync id: 32 hex characters, random enough to never meet another device's.
+pub fn new_uid() -> String {
+    use sha2::{Digest, Sha256};
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    h.write_u32(std::process::id());
+    let seed = format!("{}{:?}{}", h.finish(), std::thread::current().id(), std::env::var("COMPUTERNAME").unwrap_or_default());
+    Sha256::digest(seed.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+impl Item {
+    /// Alerts (printer, doorbell, Home Assistant, chats) belong to the PC that showed them.
+    pub fn syncs(&self) -> bool {
+        self.source.is_empty()
+    }
 }
 
 impl Item {
@@ -172,6 +217,9 @@ pub struct Data {
     /// Written on every save so readers (the desk dashboard) can show "as of".
     #[serde(default)]
     pub saved: Option<DateTime<Local>>,
+    /// Sync: deletes not yet sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<Gone>,
 }
 fn one() -> u64 {
     1
@@ -226,8 +274,18 @@ fn save(data: &mut Data) -> std::io::Result<()> {
     last
 }
 
-/// Lock, re-read, change, save. Returns what the closure returns.
+/// Lock, re-read, change, save. Returns what the closure returns. Items the change touched are
+/// stamped for sync (new id, change time, still to send); deleted ones are remembered.
 pub fn update<R>(f: impl FnOnce(&mut Data) -> R) -> R {
+    update_with(true, f)
+}
+
+/// `update` without the sync stamps: for applying what came from the sync server.
+pub fn update_synced<R>(f: impl FnOnce(&mut Data) -> R) -> R {
+    update_with(false, f)
+}
+
+fn update_with<R>(stamp: bool, f: impl FnOnce(&mut Data) -> R) -> R {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -237,7 +295,28 @@ pub fn update<R>(f: impl FnOnce(&mut Data) -> R) -> R {
         let _ = l.lock();
     }
     let mut data = load();
+    let before: std::collections::HashMap<u64, String> =
+        if stamp { data.items.iter().map(|i| (i.id, serde_json::to_string(i).unwrap_or_default())).collect() } else { Default::default() };
+    let uids: Vec<String> = if stamp { data.items.iter().filter(|i| !i.uid.is_empty()).map(|i| i.uid.clone()).collect() } else { vec![] };
     let r = f(&mut data);
+    if stamp {
+        let now = now_ms();
+        for i in data.items.iter_mut().filter(|i| i.syncs()) {
+            let changed = before.get(&i.id).is_none_or(|b| *b != serde_json::to_string(i).unwrap_or_default());
+            if changed {
+                if i.uid.is_empty() {
+                    i.uid = new_uid();
+                }
+                i.updated = now.max(i.updated + 1);
+                i.dirty = true;
+            }
+        }
+        for u in uids {
+            if !data.items.iter().any(|i| i.uid == u) && !data.gone.iter().any(|g| g.uid == u) {
+                data.gone.push(Gone { uid: u, at: now });
+            }
+        }
+    }
     if let Err(e) = save(&mut data) {
         eprintln!("save failed: {e}");
     }

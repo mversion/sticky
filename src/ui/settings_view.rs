@@ -55,7 +55,7 @@ pub fn show(app: &mut MainApp, ui: &mut egui::Ui) {
                         let r = ui.available_rect_before_wrap();
                         ui.painter().hline(r.x_range().shrink(10.0), r.top(), Stroke::new(1.0, pal.border.gamma_multiply(0.6)));
                     }
-                    row(ui, &pal, m, &mut s, &mut app.new_cat, &mut app.ha, &mut app.beeper);
+                    row(ui, &pal, m, &mut s, &mut app.new_cat, &mut app.ha, &mut app.beeper, &mut app.sync);
                 }
             });
             ui.add_space(8.0);
@@ -97,10 +97,10 @@ pub fn show(app: &mut MainApp, ui: &mut egui::Ui) {
     }
 }
 
-fn row(ui: &mut egui::Ui, pal: &Pal, m: &crate::settings::Meta, s: &mut Settings, new_cat: &mut String, ha: &mut HaUi, beeper: &mut BeeperUi) {
+fn row(ui: &mut egui::Ui, pal: &Pal, m: &crate::settings::Meta, s: &mut Settings, new_cat: &mut String, ha: &mut HaUi, beeper: &mut BeeperUi, sync: &mut SyncUi) {
     egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let wide = matches!(m.key, "categories" | "ha" | "beeper" | "beeper_chats");
+        let wide = matches!(m.key, "categories" | "ha" | "beeper" | "beeper_chats" | "sync");
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 300.0).max(220.0));
@@ -127,6 +127,8 @@ fn row(ui: &mut egui::Ui, pal: &Pal, m: &crate::settings::Meta, s: &mut Settings
                 beeper_connect(ui, pal, s, beeper);
             } else if m.key == "beeper_chats" {
                 beeper_chats(ui, pal, s, beeper);
+            } else if m.key == "sync" {
+                sync_row(ui, pal, sync);
             } else {
                 categories(ui, pal, s, new_cat);
             }
@@ -558,6 +560,121 @@ fn ha_control(ui: &mut egui::Ui, pal: &Pal, key: &str, s: &mut Settings, ha: &mu
             });
         }
         _ => {}
+    }
+}
+
+// ---------------------------------------------------------------- Sync
+
+/// Settings-page state for the sync row.
+#[derive(Default)]
+pub struct SyncUi {
+    /// The answer from Sign in (runs in the background while the browser is open)
+    signing_in: Shared<Result<String, String>>,
+    /// The answer from Sync now
+    syncing: Shared<Result<(usize, usize), String>>,
+    busy: bool,
+    server: String,
+    state: crate::sync::State,
+    state_at: Option<std::time::Instant>,
+    msg: String,
+}
+
+fn sync_row(ui: &mut egui::Ui, pal: &Pal, u: &mut SyncUi) {
+    if u.state_at.is_none_or(|t| t.elapsed().as_secs() >= 1) {
+        u.state = crate::sync::load();
+        u.state_at = Some(std::time::Instant::now());
+        if u.server.is_empty() {
+            u.server = if u.state.server.is_empty() { crate::sync::DEFAULT_SERVER.to_string() } else { u.state.server.clone() };
+        }
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    if let Some(r) = u.signing_in.lock().ok().and_then(|mut x| x.take()) {
+        u.busy = false;
+        u.state_at = None;
+        u.msg = match r {
+            Ok(email) => format!("Signed in as {email}."),
+            Err(e) => e,
+        };
+    }
+    if let Some(r) = u.syncing.lock().ok().and_then(|mut x| x.take()) {
+        u.busy = false;
+        u.state_at = None;
+        u.msg = match r {
+            Ok(_) => String::new(),
+            Err(e) => e,
+        };
+    }
+    let signed_in = crate::secret::open(&u.state.token).is_some();
+    if signed_in {
+        let st = &u.state;
+        let (col, word) = match st.state.as_str() {
+            "error" => (pal.red, "Can't sync"),
+            _ => (pal.green, "Synced"),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("●").color(col));
+            ui.label(RichText::new(format!("Signed in as {}", st.email)).color(pal.text));
+        });
+        let when = st.at.map(|t| {
+            let ago = (chrono::Local::now() - t).num_seconds();
+            if ago < 60 {
+                "just now".to_string()
+            } else if ago < 3600 {
+                format!("{} min ago", ago / 60)
+            } else {
+                crate::store::describe_due(t, false, false)
+            }
+        });
+        let detail = if st.detail.is_empty() { "starting".to_string() } else { st.detail.clone() };
+        let line = match when {
+            Some(w) => format!("{word}: {detail} · {w}"),
+            None => format!("{word}: {detail}"),
+        };
+        ui.add(egui::Label::new(RichText::new(line).size(12.0).color(pal.dim)).wrap());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!u.busy, egui::Button::new(if u.busy { "Syncing…" } else { "Sync now" })).clicked() {
+                u.busy = true;
+                u.msg.clear();
+                let slot = u.syncing.clone();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let r = crate::sync::sync_once();
+                    *slot.lock().unwrap() = Some(r);
+                    ctx.request_repaint();
+                });
+            }
+            if ui.add_enabled(!u.busy, egui::Button::new("Sign out")).on_hover_text("Stops syncing this PC. Your items stay here.").clicked() {
+                crate::sync::sign_out();
+                u.state_at = None;
+                u.msg = "Signed out. Your items are still on this PC.".into();
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            let label = if u.busy { "Waiting for Google…" } else { "Sign in with Google" };
+            let tip = "Opens Google's sign-in in your browser. Pick your Gmail account there.";
+            if ui.add_enabled(!u.busy, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                u.busy = true;
+                u.msg = "Pick your Google account on the page that just opened in your browser.".into();
+                let slot = u.signing_in.clone();
+                let ctx = ui.ctx().clone();
+                let server = u.server.clone();
+                std::thread::spawn(move || {
+                    let r = crate::sync::sign_in(&server);
+                    *slot.lock().unwrap() = Some(r);
+                    ctx.request_repaint();
+                });
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Server").size(12.0).color(pal.faint));
+            ui.add_enabled(!u.busy, egui::TextEdit::singleline(&mut u.server).desired_width(260.0));
+        });
+    }
+    if !u.msg.is_empty() {
+        ui.add(egui::Label::new(RichText::new(&u.msg).size(12.0).color(pal.dim)).wrap());
     }
 }
 

@@ -635,6 +635,9 @@ pub fn item_from(p: &crate::parse::Parsed, s: &Settings, fallback_cat: Option<&s
         sound: String::new(),
         live: String::new(),
         open: String::new(),
+        uid: String::new(),
+        updated: 0,
+        dirty: false,
     }
 }
 
