@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher foreground: a yellow sticky note with a folded corner and two lines -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFC83D"
+        android:pathData="M36,32h36a4,4 0,0 1,4 4v24l-16,16H36a4,4 0,0 1,-4 -4V36a4,4 0,0 1,4 -4z" />
+    <path android:fillColor="#D9A11E"
+        android:pathData="M60,76V64a4,4 0,0 1,4 -4h12z" />
+    <path android:fillColor="#7A5A0C"
+        android:pathData="M40,43h28v3.5H40zM40,51h20v3.5H40z" />
+</vector>

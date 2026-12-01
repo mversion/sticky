@@ -14,6 +14,35 @@
 //! - STICKY_GOOGLE_DESKTOP_CLIENT_ID, STICKY_GOOGLE_DESKTOP_CLIENT_SECRET: the Windows app's
 //!   sign-in. The secret stays here; the app sends the one-time code and the server swaps it.
 
+// the Windows app's parser, shared as is
+#[allow(dead_code)]
+#[path = "../../src/parse.rs"]
+mod parse;
+#[allow(dead_code)]
+#[path = "../../src/repeat.rs"]
+mod repeat;
+mod words;
+/// What parse.rs needs from the Windows app's store
+mod store {
+    use serde::{Deserialize, Serialize};
+    #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Kind {
+        #[default]
+        Task,
+        Note,
+    }
+    #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Priority {
+        #[default]
+        None,
+        Low,
+        Medium,
+        High,
+    }
+}
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
@@ -40,6 +69,7 @@ struct Config {
 }
 
 struct App {
+    data: String,
     db: Mutex<Connection>,
     cfg: Config,
     http: reqwest::Client,
@@ -87,10 +117,11 @@ async fn main() {
         warn!("STICKY_DEV_LOGIN is on: anyone can sign in as an allowed email. Testing only.");
     }
     info!("{} account(s) allowed", cfg.allowed.len());
-    let app = Arc::new(App { db: Mutex::new(db), cfg, http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap() });
+    let app = Arc::new(App { data: data.clone(), db: Mutex::new(db), cfg, http: reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap() });
     let router = Router::new()
         .route("/", get(|| async { "Sticky sync server" }))
         .route("/health", get(|| async { "ok" }))
+        .route("/app/android/{file}", get(android_file))
         .route("/api/auth/config", get(auth_config))
         .route("/api/auth/desktop", post(auth_desktop))
         .route("/api/auth/idtoken", post(auth_idtoken))
@@ -98,6 +129,9 @@ async fn main() {
         .route("/api/auth/dev", post(auth_dev))
         .route("/api/me", get(me))
         .route("/api/sync", post(sync))
+        .route("/api/parse", post(parse_route))
+        .route("/api/next", post(next_route))
+        .route("/api/labels", post(labels_route))
         .layer(DefaultBodyLimit::max(20 * 1024 * 1024))
         .with_state(app);
     let port = env("STICKY_PORT", "8096");
@@ -109,6 +143,28 @@ async fn main() {
         })
         .await
         .unwrap();
+}
+
+/// The Android app for download: `<data>/app/android/latest.json` and the APKs beside it.
+async fn android_file(State(app): State<Shared>, axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let ok = !file.is_empty() && file.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && !file.starts_with('.');
+    let kind = if file.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else if file.ends_with(".json") {
+        "application/json"
+    } else {
+        ""
+    };
+    if !ok || kind.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::fs::read(format!("{}/app/android/{file}", app.data)).await {
+        Ok(bytes) => {
+            let cache = if kind == "application/json" { "no-cache" } else { "public, max-age=86400" };
+            ([("content-type", kind), ("cache-control", cache)], bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 // ---------------------------------------------------------------- errors
@@ -280,6 +336,23 @@ async fn signout(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<V
 async fn me(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, Fail> {
     let (email, device) = who(&app, &headers)?;
     Ok(Json(json!({ "email": email, "device": device })))
+}
+
+// ---------------------------------------------------------------- plain English
+
+async fn parse_route(State(app): State<Shared>, headers: HeaderMap, Json(req): Json<words::ParseReq>) -> Result<Json<Value>, Fail> {
+    who(&app, &headers)?;
+    words::parse_text(&req).map(Json).map_err(|e| bad(&e))
+}
+
+async fn next_route(State(app): State<Shared>, headers: HeaderMap, Json(req): Json<words::NextReq>) -> Result<Json<Value>, Fail> {
+    who(&app, &headers)?;
+    words::next_due(&req).map(Json).map_err(|e| bad(&e))
+}
+
+async fn labels_route(State(app): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Result<Json<Value>, Fail> {
+    who(&app, &headers)?;
+    Ok(Json(json!({ "labels": words::labels(req["codes"].as_array().map(Vec::as_slice).unwrap_or(&[])) })))
 }
 
 // ---------------------------------------------------------------- sync

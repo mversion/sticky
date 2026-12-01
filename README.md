@@ -122,6 +122,9 @@ secret stays on the server). The session is stored encrypted with Windows DPAPI.
 - Home alerts (printer, doorbell, Home Assistant, chats) stay on the PC that showed them.
 - Sign out keeps everything on this PC; it just stops syncing.
 
+The phone app is in [`android/`](android/README.md): the same items with reminders as
+notifications. Download it from `https://sticky.mversion.com/app/android/latest.json`'s file.
+
 The server is in [`server/`](server/README.md): a small Rust service with SQLite, run in Docker at
 home and published as `sticky.mversion.com`. Only Google accounts on its allowed list can sign in,
 and each account has its own items.
