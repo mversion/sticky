@@ -27,6 +27,7 @@ object Sync {
         Account.foldersSeen = JSONObject()
         Account.state = "ok"
         Account.detail = "Signed in, first sync next"
+        Account.syncedAt = 0
         // everything here goes up and merges with what's there
         Store.updateSynced { d ->
             val now = System.currentTimeMillis()
@@ -81,14 +82,16 @@ object Sync {
         val now = folderDocs()
         val at = System.currentTimeMillis()
         val foldersSent = mutableMapOf<String, JSONObject?>()
-        for ((k, v) in now) {
+        // the first sync only takes the account's folders (the phone's are just the defaults)
+        val first = Account.syncedAt == 0L
+        for ((k, v) in now.filter { !first }) {
             if (!same(seen.optJSONObject(k), v)) {
                 changes.put(JSONObject().put("uid", "folder:$k").put("kind", "folder").put("updated", at).put("data", v))
                 foldersSent[k] = v
             }
         }
         for (k in seen.keys()) {
-            if (!now.containsKey(k)) {
+            if (!first && !now.containsKey(k)) {
                 changes.put(JSONObject().put("uid", "folder:$k").put("kind", "folder").put("updated", at).put("deleted", true))
                 foldersSent[k] = null
             }
@@ -149,7 +152,8 @@ object Sync {
         // folders
         for ((k, v) in foldersSent + foldersIn) if (v == null) seen.remove(k) else seen.put(k, v)
         if (foldersIn.isNotEmpty()) {
-            val m = folderDocs()
+            // first sync: the account's folders replace the phone's defaults
+            val m = if (first) LinkedHashMap() else folderDocs()
             for ((k, v) in foldersIn) if (v == null) m.remove(k) else m[k] = v
             val list = m.values.sortedWith(compareBy<JSONObject>({ it.optLong("order") }, { it.optString("name") }))
             Account.folders = list.map { Folder(it.optString("name"), it.optString("color"), it.optString("icon")) }.filter { it.name.isNotEmpty() }

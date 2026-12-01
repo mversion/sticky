@@ -55,7 +55,7 @@ object Account {
         }
 
     fun signOut() {
-        p.edit().remove("token").remove("email").putLong("seq", 0).putString("folders_seen", "{}")
+        p.edit().remove("token").remove("email").putLong("seq", 0).putString("folders_seen", "{}").putLong("synced_at", 0)
             .putString("state", "off").putString("detail", "Signed out").apply()
     }
 

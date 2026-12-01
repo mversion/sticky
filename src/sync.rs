@@ -309,13 +309,15 @@ pub fn sync_once() -> Result<(usize, usize), String> {
     let folders_now = folder_docs(&Settings::load());
     let at = store::now_ms();
     let mut folders_sent: Vec<(String, Option<Value>)> = vec![];
-    for (k, v) in &folders_now {
+    // the first sync after signing in only takes the account's folders; this PC's own extra
+    // ones go up on the next sync, so a new device can't reshuffle the order set elsewhere
+    for (k, v) in folders_now.iter().filter(|_| st.first_done) {
         if st.folders_seen.get(k) != Some(v) {
             changes.push(json!({ "uid": format!("folder:{k}"), "kind": "folder", "updated": at, "data": v }));
             folders_sent.push((k.clone(), Some(v.clone())));
         }
     }
-    for k in st.folders_seen.keys().filter(|k| !folders_now.contains_key(*k)) {
+    for k in st.folders_seen.keys().filter(|k| st.first_done && !folders_now.contains_key(*k)) {
         changes.push(json!({ "uid": format!("folder:{k}"), "kind": "folder", "updated": at, "deleted": true }));
         folders_sent.push((k.clone(), None));
     }
