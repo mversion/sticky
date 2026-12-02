@@ -28,6 +28,22 @@
             </intent-filter>
         </activity>
 
+        <!-- "Share" from other apps -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="Sticky"
+            android:theme="@style/Theme.Sticky.Share"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <receiver android:name=".AlarmReceiver" android:exported="false" />
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="false">

@@ -46,7 +46,7 @@ object Actions {
     }
 
     /** Add what was typed. `folder` is the folder on screen, used when the text names none. */
-    fun add(p: Parsed, folder: String?): Long {
+    fun add(p: Parsed, folder: String?, notes: String = ""): Long {
         val folders = Account.folders.map { it.name }
         val today = folders.firstOrNull { it.equals("today", true) }
         val due = p.due
@@ -61,6 +61,7 @@ object Actions {
         item.allDay = p.allDay
         item.remind = p.remind
         item.priority = p.priority
+        if (notes.isNotEmpty()) item.notes = notes
         if (p.tags.isNotEmpty()) item.json.put("tags", JSONArray(p.tags))
         p.repeat?.let { item.json.put("repeat", it) }
         return Store.update { it.add(item) }
