@@ -180,6 +180,44 @@ impl Item {
     pub fn syncs(&self) -> bool {
         self.source.is_empty()
     }
+
+    /// Does the item match a search? Every word typed has to turn up somewhere: the text, notes,
+    /// steps, folder, tags or an alert's details. Punctuation counts as a space, so "ai pet" finds
+    /// "github.com/x/ai-pet", and "aipet" finds it too.
+    pub fn matches(&self, query: &str) -> bool {
+        let words = search_text(query);
+        if words.trim().is_empty() {
+            return true;
+        }
+        let mut hay = String::new();
+        for s in [&self.text, &self.notes, &self.detail, &self.category, &self.source] {
+            hay.push_str(s);
+            hay.push(' ');
+        }
+        for t in &self.tags {
+            hay.push_str(t);
+            hay.push(' ');
+        }
+        for st in &self.steps {
+            hay.push_str(&st.text);
+            hay.push(' ');
+        }
+        let hay = search_text(&hay);
+        let joined: String = hay.split_whitespace().collect();
+        words.split_whitespace().all(|w| hay.contains(w) || joined.contains(w))
+    }
+}
+
+/// Text made ready for searching: lower case, with anything that isn't a letter or digit as a space.
+pub fn search_text(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { ' ' }).collect()
+}
+
+/// Every searched word appears in `text` (for the activity log).
+pub fn text_matches(text: &str, query: &str) -> bool {
+    let hay = search_text(text);
+    let joined: String = hay.split_whitespace().collect();
+    search_text(query).split_whitespace().all(|w| hay.contains(w) || joined.contains(w))
 }
 
 impl Item {
@@ -532,5 +570,22 @@ mod step_tests {
         let i = load().get(id).unwrap().clone();
         assert!(!i.done && i.due > due && i.steps.iter().all(|s| !s.done));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn finds_words_in_notes_and_links() {
+        let mut i: Item = serde_json::from_str(r#"{"id":1,"text":"Github.com","created":"2026-12-02T10:00:00+11:00","category":"Up next"}"#).unwrap();
+        i.notes = "https://github.com/Hansoll/ai-pet".into();
+        for q in ["ai pet", "AI-PET", "aipet", "hansoll", "github ai", "up next", ""] {
+            assert!(i.matches(q), "{q}");
+        }
+        for q in ["ai dog", "petrol"] {
+            assert!(!i.matches(q), "{q}");
+        }
     }
 }

@@ -746,8 +746,33 @@ impl MainApp {
     }
 
     fn matches_search(&self, i: &Item) -> bool {
-        let q = self.search.trim().to_lowercase();
-        q.is_empty() || i.text.to_lowercase().contains(&q) || i.category.to_lowercase().contains(&q) || i.tags.iter().any(|t| t.to_lowercase().contains(&q))
+        i.matches(&self.search)
+    }
+
+    /// Searching from a list: everything that matches, open first, then done.
+    fn searching(&self) -> bool {
+        !self.search.trim().is_empty() && matches!(self.view, View::Open | View::Category(_) | View::Reminders | View::Notes | View::Done)
+    }
+
+    fn search_ui(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        let open = self.open_ids(|_| true);
+        let mut v: Vec<&Item> = self.data.items.iter().filter(|i| i.done && self.matches_search(i)).collect();
+        v.sort_by(|a, b| b.done_at.cmp(&a.done_at));
+        let done: Vec<u64> = v.iter().map(|i| i.id).collect();
+        if open.is_empty() && done.is_empty() {
+            empty(ui, &pal, "Nothing matches. Search looks in the text, notes, steps, folders and tags.");
+            return;
+        }
+        if !open.is_empty() {
+            group_header(ui, &pal, "Open", open.len());
+            self.rows(ui, &open, true);
+            ui.add_space(8.0);
+        }
+        if !done.is_empty() {
+            group_header(ui, &pal, "Done", done.len());
+            self.rows(ui, &done, true);
+        }
     }
 
     fn open_ids(&self, f: impl Fn(&Item) -> bool) -> Vec<u64> {
@@ -1027,6 +1052,7 @@ impl MainApp {
             ui.set_width(ui.available_width());
             ui.set_height(ui.available_height());
             let title = match &self.view {
+                _ if self.searching() => "Search".to_string(),
                 View::Open => "All open".to_string(),
                 View::Category(c) if c.is_empty() => "Other".to_string(),
                 View::Category(c) => c.clone(),
@@ -1044,7 +1070,7 @@ impl MainApp {
                     ui.label(icon(g, 18.0, col.unwrap_or(pal.dim)));
                 }
                 ui.heading(&title);
-                if self.view == View::Done {
+                if self.view == View::Done && !self.searching() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Clear done").on_hover_text("Delete every done item (they stay in the log)").clicked() {
                             let n = store::update(|d| {
@@ -1075,6 +1101,10 @@ impl MainApp {
                 ui.add_space(10.0);
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if self.searching() {
+                    self.search_ui(ui);
+                    return;
+                }
                 match self.view.clone() {
                     View::Open => {
                         let mut any = false;
@@ -1137,12 +1167,12 @@ impl MainApp {
 
     fn log_ui(&mut self, ui: &mut egui::Ui) {
         let pal = self.pal;
-        let q = self.search.trim().to_lowercase();
+        let q = self.search.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let mut last_day = None;
             let mut shown = 0;
             for e in &self.log {
-                if !q.is_empty() && !e.text.to_lowercase().contains(&q) && !e.action.contains(&q) {
+                if !store::text_matches(&format!("{} {}", e.text, e.action), &q) {
                     continue;
                 }
                 let day = e.at.date_naive();
