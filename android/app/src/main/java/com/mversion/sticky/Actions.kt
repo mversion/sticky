@@ -50,9 +50,10 @@ object Actions {
         val folders = Account.folders.map { it.name }
         val today = folders.firstOrNull { it.equals("today", true) }
         val due = p.due
+        // a #folder typed in the text, else the folder on screen, else Today when it's due today
         val category = p.category
-            ?: if (due != null && today != null && due.toLocalDate() == OffsetDateTime.now().toLocalDate()) today else null
             ?: folder
+            ?: if (due != null && today != null && due.toLocalDate() == OffsetDateTime.now().toLocalDate()) today else null
             ?: folders.firstOrNull { it.equals("up next", true) }
             ?: folders.firstOrNull() ?: "Up next"
         val item = Item.create(p.text, category)

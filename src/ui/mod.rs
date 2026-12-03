@@ -595,19 +595,20 @@ pub fn sort_open(items: &mut [&Item]) {
     });
 }
 
-/// Item from parsed text, with category defaults applied.
+/// Item from parsed text, with category defaults applied. Where it goes: a `#folder` typed in the
+/// text, else the folder on screen (`fallback_cat`), else Today when it's due today, else the default.
 pub fn item_from(p: &crate::parse::Parsed, s: &Settings, fallback_cat: Option<&str>) -> Item {
     let now = chrono::Local::now();
     let due = p.due.and_then(|d| d.and_local_timezone(chrono::Local).single());
     let today_cat = s.categories.iter().find(|c| c.eq_ignore_ascii_case("today")).cloned();
-    let category = p.category.clone().unwrap_or_else(|| {
+    let category = p.category.clone().or_else(|| fallback_cat.map(String::from)).unwrap_or_else(|| {
         if s.smart_category
             && let (Some(d), Some(t)) = (due, &today_cat)
             && d.date_naive() == now.date_naive()
         {
             return t.clone();
         }
-        fallback_cat.map(String::from).unwrap_or_else(|| s.default_category.clone())
+        s.default_category.clone()
     });
     Item {
         id: 0,

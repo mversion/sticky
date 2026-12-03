@@ -205,6 +205,20 @@ class Item(val json: JSONObject) {
     /** Alerts (printer, doorbell, chats) belong to the PC that showed them. */
     val syncs get() = source.isEmpty()
 
+    /**
+     * Search, the same way as the Windows app: every word typed must appear somewhere in the text,
+     * notes, steps, folder, tags or alert detail. Punctuation counts as a space, so "ai pet" finds
+     * "ai-pet", and "aipet" finds it too.
+     */
+    fun matches(query: String): Boolean {
+        val words = Search.normalise(query).split(' ').filter { it.isNotEmpty() }
+        if (words.isEmpty()) return true
+        val steps = json.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optJSONObject(it)?.optString("text").orEmpty() } } ?: emptyList()
+        val hay = Search.normalise((listOf(text, notes, detail, category, source) + tags + steps).joinToString(" "))
+        val joined = hay.replace(" ", "")
+        return words.all { hay.contains(it) || joined.contains(it) }
+    }
+
     /** When the next notification is due, if any. */
     fun alarmAt(): OffsetDateTime? {
         if (done || !remind) return null
@@ -232,6 +246,18 @@ class Item(val json: JSONObject) {
                 .put("pinned", false).put("order", 0)
             return Item(o)
         }
+    }
+}
+
+object Search {
+    /** Letters and digits lowercased; everything else a single space. */
+    fun normalise(s: String): String {
+        val b = StringBuilder(s.length)
+        for (c in s) {
+            if (c.isLetterOrDigit()) b.append(c.lowercaseChar())
+            else if (b.isNotEmpty() && b.last() != ' ') b.append(' ')
+        }
+        return b.toString().trimEnd()
     }
 }
 

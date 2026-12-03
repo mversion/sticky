@@ -6,6 +6,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -109,6 +113,12 @@ fun App(editRequest: MutableState<Long?>) {
     val data = remember(version, tick) { Store.load() }
     val folders = remember(version, tick) { Account.folders }
     var update by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
+    fun closeSearch() { searchOpen = false; query = "" }
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    LaunchedEffect(searchOpen) { if (searchOpen) searchFocus.requestFocus() }
 
     LaunchedEffect(editRequest.value) {
         editRequest.value?.let { editing = it; editRequest.value = null }
@@ -144,7 +154,7 @@ fun App(editRequest: MutableState<Long?>) {
                 Text("Sticky", style = MaterialTheme.typography.titleLarge)
             }
             Spacer(Modifier.height(8.dp))
-            fun go(v: View) { view = v; scope.launch { drawer.close() } }
+            fun go(v: View) { view = v; closeSearch(); scope.launch { drawer.close() } }
             val open = data.items.count { !it.done && !it.isNote }
             NavItem("All open", Icons.Outlined.Inbox, view == View.Open, open) { go(View.Open) }
             Text("FOLDERS", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 28.dp, top = 16.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -162,10 +172,30 @@ fun App(editRequest: MutableState<Long?>) {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(view.title) },
-                    navigationIcon = { IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, "Menu") } },
+                    title = {
+                        if (searchOpen) {
+                            TextField(
+                                query, { query = it }, Modifier.fillMaxWidth().focusRequester(searchFocus),
+                                placeholder = { Text("Search everything") }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                                ),
+                            )
+                        } else Text(view.title)
+                    },
+                    navigationIcon = {
+                        if (searchOpen) IconButton(onClick = { closeSearch() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") }
+                        else IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, "Menu") }
+                    },
                     actions = {
-                        if (Account.signedIn && view != View.Settings) {
+                        if (searchOpen) {
+                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") }
+                        } else if (view != View.Settings) {
+                            IconButton(onClick = { searchOpen = true }) { Icon(Icons.Filled.Search, "Search") }
+                        }
+                        if (!searchOpen && Account.signedIn && view != View.Settings) {
                             IconButton(enabled = !syncing, onClick = {
                                 syncing = true
                                 scope.launch {
@@ -178,7 +208,7 @@ fun App(editRequest: MutableState<Long?>) {
                     },
                 )
             },
-            bottomBar = { if (view != View.Settings && view != View.Done) QuickAdd((view as? View.InFolder)?.name, view == View.Notes) },
+            bottomBar = { if (!searchOpen && view != View.Settings && view != View.Done) QuickAdd((view as? View.InFolder)?.name, view == View.Notes) },
         ) { pad ->
             Column(Modifier.padding(pad).fillMaxSize()) {
                 update?.let { (name, url) ->
@@ -188,7 +218,8 @@ fun App(editRequest: MutableState<Long?>) {
                         Text("Sticky $name is out. Tap to download it.", Modifier.padding(16.dp, 10.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                if (view == View.Settings) SettingsScreen(onChanged = { tick++ })
+                if (searchOpen && query.isNotBlank()) SearchResults(data, query, onOpen = { editing = it }, onChanged = { tick++ })
+                else if (view == View.Settings) SettingsScreen(onChanged = { tick++ })
                 else ItemList(data, view, onOpen = { editing = it }, onChanged = { tick++ })
             }
         }
@@ -231,13 +262,16 @@ fun folderIcon(name: String): ImageVector = when (name.lowercase()) {
     else -> Icons.Outlined.Folder
 }
 
-/** The items for the view, in the Windows app's order: pinned, then by time, then your order. */
+/** The Windows app's order: pinned, then by time, then your order. */
+val openOrder = compareByDescending<Item> { it.pinned }
+    .thenBy { it.due == null }
+    .thenBy { it.due?.toInstant() ?: Instant.MAX }
+    .thenBy { it.order }
+
+/** The items for the view, in the Windows app's order. */
 fun itemsFor(d: Data, v: View): List<Item> {
     val open = d.items.filter { !it.done }
-    val sorted = compareByDescending<Item> { it.pinned }
-        .thenBy { it.due == null }
-        .thenBy { it.due?.toInstant() ?: Instant.MAX }
-        .thenBy { it.order }
+    val sorted = openOrder
     return when (v) {
         View.Open -> open.filter { !it.isNote }.sortedWith(sorted)
         is View.InFolder -> open.filter { it.category.equals(v.name, true) }.sortedWith(sorted)
@@ -269,6 +303,42 @@ fun ItemList(d: Data, v: View, onOpen: (Long) -> Unit, onChanged: () -> Unit) {
                     onChanged()
                 }
             }, onOpen = { onOpen(item.id) })
+        }
+    }
+}
+
+/** Everything that matches the search, wherever it lives: open first, then done (newest first). */
+@Composable
+fun SearchResults(d: Data, query: String, onOpen: (Long) -> Unit, onChanged: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val hits = remember(d, query) { d.items.filter { it.matches(query) } }
+    val open = hits.filter { !it.done }.sortedWith(openOrder)
+    val done = hits.filter { it.done }.sortedByDescending { it.doneAt?.toInstant() ?: Instant.MIN }.take(200)
+    if (open.isEmpty() && done.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text(
+                "Nothing matches. Search looks in the text, notes, steps, folders and tags.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        return
+    }
+    fun toggle(item: Item) = scope.launch {
+        withContext(Dispatchers.IO) { Actions.setDone(item.id, !item.done) }
+        onChanged()
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
+        for ((label, list) in listOf("Open" to open, "Done" to done)) {
+            if (list.isEmpty()) continue
+            item(key = "h-$label") {
+                Text(
+                    "$label  ${list.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
+                )
+            }
+            items(list, key = { it.id }) { item ->
+                ItemRow(item, showFolder = true, onToggle = { toggle(item) }, onOpen = { onOpen(item.id) })
+            }
         }
     }
 }
