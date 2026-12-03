@@ -274,6 +274,25 @@ impl MainApp {
         self.reload();
     }
 
+    /// An item dragged onto a folder in the sidebar.
+    fn move_to_folder(&mut self, id: u64, folder: String) {
+        let text = store::update(|d| {
+            let i = d.get_mut(id)?;
+            if i.category == folder {
+                return None;
+            }
+            i.category = folder.clone();
+            Some(i.text.clone())
+        });
+        if let Some(t) = text {
+            store::log("moved", id, &format!("{t} to {folder}"));
+            if let Some(e) = self.editor.as_mut().filter(|e| e.id == id) {
+                e.category = folder;
+            }
+        }
+        self.reload();
+    }
+
     /// Add, rename, move or delete a folder from the sidebar. Folders are `settings.categories`;
     /// an item's folder is its `category` (the desk dashboard reads that name).
     fn folder_action(&mut self, a: FolderAct) {
@@ -909,6 +928,7 @@ impl MainApp {
             entries.push(("Done".into(), ic::DONE_ALL, View::Done, done));
             let mut clicked = None;
             let mut folder_act: Option<FolderAct> = None;
+            let mut dropped: Option<(u64, String)> = None;
             let folders = self.settings.categories.clone();
             for (idx, (label, g, v, n)) in entries.into_iter().enumerate() {
                 if idx == 1 {
@@ -961,6 +981,15 @@ impl MainApp {
                 let r = nav_resp(ui, &pal, g, &label, Some(n), self.view == v, tint);
                 if r.clicked() {
                     clicked = Some(v.clone());
+                }
+                // a dragged item lands in the folder it's dropped on
+                if is_folder {
+                    if r.dnd_hover_payload::<super::DragItem>().is_some() {
+                        ui.painter().rect_stroke(r.rect, CornerRadius::same(7), Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                    }
+                    if let Some(p) = r.dnd_release_payload::<super::DragItem>() {
+                        dropped = Some((p.id, label.clone()));
+                    }
                 }
                 if is_folder {
                     let pos = folders.iter().position(|f| *f == label).unwrap_or(0);
@@ -1027,6 +1056,9 @@ impl MainApp {
             }
             if let Some(a) = folder_act {
                 self.folder_action(a);
+            }
+            if let Some((id, folder)) = dropped {
+                self.move_to_folder(id, folder);
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if nav(ui, &pal, ic::SETTINGS, "Settings", None, self.view == View::Settings) {

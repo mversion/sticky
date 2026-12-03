@@ -7,6 +7,10 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -113,6 +117,7 @@ fun App(editRequest: MutableState<Long?>) {
     val data = remember(version, tick) { Store.load() }
     val folders = remember(version, tick) { Account.folders }
     var update by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var managingFolders by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val searchFocus = remember { FocusRequester() }
@@ -157,7 +162,12 @@ fun App(editRequest: MutableState<Long?>) {
             fun go(v: View) { view = v; closeSearch(); scope.launch { drawer.close() } }
             val open = data.items.count { !it.done && !it.isNote }
             NavItem("All open", Icons.Outlined.Inbox, view == View.Open, open) { go(View.Open) }
-            Text("FOLDERS", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 28.dp, top = 16.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.padding(start = 28.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("FOLDERS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                IconButton(onClick = { managingFolders = true; scope.launch { drawer.close() } }) {
+                    Icon(Icons.Outlined.Edit, "Manage folders", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             for (f in folders) {
                 val n = data.items.count { !it.done && it.inFolder(f.name) }
                 NavItem(f.name, folderIcon(f.icon), view == View.InFolder(f.name), n, tint = folderColor(f.color)) { go(View.InFolder(f.name)) }
@@ -225,6 +235,14 @@ fun App(editRequest: MutableState<Long?>) {
         }
     }
 
+    if (managingFolders) {
+        FoldersSheet(onClose = { managingFolders = false; tick++ }, onChanged = { old, new ->
+            // follow a renamed folder; leave a deleted one
+            if (old != null && view == View.InFolder(old)) view = new?.let { View.InFolder(it) } ?: View.Open
+            tick++
+        })
+    }
+
     editing?.let { id ->
         data.get(id)?.let { EditSheet(it, folders, onClose = { editing = null; tick++ }) } ?: run { editing = null }
     }
@@ -248,19 +266,7 @@ fun folderColor(hex: String): Color? = try {
     null
 }
 
-fun folderIcon(name: String): ImageVector = when (name.lowercase()) {
-    "star" -> Icons.Outlined.StarOutline
-    "home" -> Icons.Outlined.Home
-    "work", "briefcase" -> Icons.Outlined.Work
-    "cart", "shopping" -> Icons.Outlined.ShoppingCart
-    "heart" -> Icons.Outlined.FavoriteBorder
-    "flag" -> Icons.Outlined.Flag
-    "calendar", "today" -> Icons.Outlined.CalendarToday
-    "book" -> Icons.Outlined.Book
-    "money", "dollar" -> Icons.Outlined.AttachMoney
-    "bolt" -> Icons.Outlined.Bolt
-    else -> Icons.Outlined.Folder
-}
+fun folderIcon(name: String): ImageVector = Folders.icon(name)
 
 /** The Windows app's order: pinned, then by time, then your order. */
 val openOrder = compareByDescending<Item> { it.pinned }
@@ -304,7 +310,7 @@ fun ItemList(d: Data, v: View, onOpen: (Long) -> Unit, onChanged: () -> Unit) {
                     withContext(Dispatchers.IO) { Actions.setDone(item.id, !item.done) }
                     onChanged()
                 }
-            }, onOpen = { onOpen(item.id) })
+            }, onOpen = { onOpen(item.id) }, onMoved = onChanged)
         }
     }
 }
@@ -339,17 +345,39 @@ fun SearchResults(d: Data, query: String, onOpen: (Long) -> Unit, onChanged: () 
                 )
             }
             items(list, key = { it.id }) { item ->
-                ItemRow(item, showFolder = true, onToggle = { toggle(item) }, onOpen = { onOpen(item.id) })
+                ItemRow(item, showFolder = true, onToggle = { toggle(item) }, onOpen = { onOpen(item.id) }, onMoved = onChanged)
             }
         }
     }
 }
 
+/** A row: tap to open, the circle ticks it off, a long press moves it to another folder. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ItemRow(item: Item, showFolder: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) {
+fun ItemRow(item: Item, showFolder: Boolean, onToggle: () -> Unit, onOpen: () -> Unit, onMoved: () -> Unit = {}) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val haptic = LocalHapticFeedback.current
+    var moveMenu by remember { mutableStateOf(false) }
+    Box {
+    DropdownMenu(moveMenu, { moveMenu = false }) {
+        Text("Move to", style = MaterialTheme.typography.labelMedium, color = muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        for (f in Account.folders) {
+            val here = item.category.equals(f.name, true)
+            DropdownMenuItem(
+                text = { Text(f.name, fontWeight = if (here) FontWeight.SemiBold else null) },
+                leadingIcon = { Icon(folderIcon(f.icon), null, tint = folderColor(f.color) ?: muted) },
+                trailingIcon = { if (here) Icon(Icons.Filled.Check, "Here now", Modifier.size(18.dp)) },
+                onClick = {
+                    moveMenu = false
+                    if (!here) { Actions.edit(item.id) { it.category = f.name }; onMoved() }
+                },
+            )
+        }
+    }
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onOpen, onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); moveMenu = true })
+            .padding(start = 8.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (item.isNote) {
@@ -381,6 +409,7 @@ fun ItemRow(item: Item, showFolder: Boolean, onToggle: () -> Unit, onOpen: () ->
             }
         }
         if (item.pinned) Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(16.dp), tint = muted)
+    }
     }
 }
 

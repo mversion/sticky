@@ -394,6 +394,12 @@ pub struct RowOpts {
 }
 
 /// One item: checkbox, text, and a line of chips. Hover shows pin and delete.
+/// What's being dragged: an item on its way to a folder in the sidebar.
+#[derive(Clone)]
+pub struct DragItem {
+    pub id: u64,
+}
+
 pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOpts) -> RowAct {
     let mut act = RowAct::None;
     // link chips: drawn with the row, made clickable after it (so the row doesn't take their clicks)
@@ -507,8 +513,23 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
         });
     });
     let rect = inner.response.rect;
-    let resp = ui.interact(rect, ui.scope_id().with(("row", it.id)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("row", it.id)), Sense::click_and_drag());
     let hovered = ui.rect_contains_pointer(rect);
+    // drag a row onto a folder in the sidebar to move it there
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), DragItem { id: it.id });
+    }
+    if resp.dragged()
+        && let Some(p) = ui.ctx().pointer_interact_pos()
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        egui::Area::new(egui::Id::unique("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(p + Vec2::new(14.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
+            egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.accent)).corner_radius(CornerRadius::same(7)).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
+                let t: String = it.text.chars().take(48).collect();
+                ui.label(RichText::new(if it.text.chars().count() > 48 { format!("{t}…") } else { t }).color(pal.text).size(13.0));
+            });
+        });
+    }
     // The row takes the click; the left strip (circle plus a margin, full row height) ticks the
     // item and the rest opens it. One widget, so nothing on top can swallow the circle's clicks.
     let tick_zone = check.map(|c| egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top()), egui::pos2(c.right() + 6.0, rect.bottom())));
