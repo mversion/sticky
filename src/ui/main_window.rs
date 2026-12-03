@@ -894,9 +894,10 @@ impl MainApp {
             ui.add_space(10.0);
             let open_tasks = |f: &dyn Fn(&Item) -> bool| self.data.items.iter().filter(|i| !i.done && f(i)).count();
             let mut entries: Vec<(String, &str, View, usize)> = vec![("All open".into(), ic::INBOX, View::Open, open_tasks(&|i| i.kind == Kind::Task))];
+            let gather = self.settings.smart_category;
             for c in &self.settings.categories {
                 let cc = c.clone();
-                entries.push((c.clone(), folder_look(&self.settings, c).0, View::Category(c.clone()), open_tasks(&move |i: &Item| i.kind == Kind::Task && i.category == cc)));
+                entries.push((c.clone(), folder_look(&self.settings, c).0, View::Category(c.clone()), open_tasks(&move |i: &Item| i.kind == Kind::Task && i.in_folder(&cc, gather))));
             }
             let other = open_tasks(&|i| i.kind == Kind::Task && !self.settings.categories.contains(&i.category));
             if other > 0 {
@@ -1128,11 +1129,14 @@ impl MainApp {
                     }
                     View::Category(c) => {
                         let known = self.settings.categories.clone();
-                        let ids = self.open_ids(|i| i.kind == Kind::Task && if c.is_empty() { !known.contains(&i.category) } else { i.category == c });
+                        let gather = self.settings.smart_category;
+                        let ids = self.open_ids(|i| i.kind == Kind::Task && if c.is_empty() { !known.contains(&i.category) } else { i.in_folder(&c, gather) });
                         if ids.is_empty() {
                             empty(ui, &pal, "Nothing here.");
                         }
-                        self.rows(ui, &ids, false);
+                        // Today gathers items from other folders: show which folder each is in
+                        let today = gather && c.eq_ignore_ascii_case("today");
+                        self.rows(ui, &ids, today);
                     }
                     View::Reminders => {
                         let mut v: Vec<&Item> = self.data.items.iter().filter(|i| !i.done && i.due.is_some() && self.matches_search(i)).collect();

@@ -159,7 +159,7 @@ fun App(editRequest: MutableState<Long?>) {
             NavItem("All open", Icons.Outlined.Inbox, view == View.Open, open) { go(View.Open) }
             Text("FOLDERS", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 28.dp, top = 16.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             for (f in folders) {
-                val n = data.items.count { !it.done && it.category.equals(f.name, true) }
+                val n = data.items.count { !it.done && it.inFolder(f.name) }
                 NavItem(f.name, folderIcon(f.icon), view == View.InFolder(f.name), n, tint = folderColor(f.color)) { go(View.InFolder(f.name)) }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -274,7 +274,7 @@ fun itemsFor(d: Data, v: View): List<Item> {
     val sorted = openOrder
     return when (v) {
         View.Open -> open.filter { !it.isNote }.sortedWith(sorted)
-        is View.InFolder -> open.filter { it.category.equals(v.name, true) }.sortedWith(sorted)
+        is View.InFolder -> open.filter { it.inFolder(v.name) }.sortedWith(sorted)
         View.Reminders -> open.filter { it.remind && it.due != null }.sortedBy { it.due!!.toInstant() }
         View.Notes -> open.filter { it.isNote }.sortedWith(sorted)
         View.Done -> d.items.filter { it.done }.sortedByDescending { it.doneAt?.toInstant() ?: Instant.MIN }.take(200)
@@ -297,7 +297,9 @@ fun ItemList(d: Data, v: View, onOpen: (Long) -> Unit, onChanged: () -> Unit) {
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
         items(list, key = { it.id }) { item ->
-            ItemRow(item, showFolder = v !is View.InFolder, onToggle = {
+            // Today also lists items due today from other folders: show which folder each is in
+            val showFolder = v !is View.InFolder || (v.name.equals("today", true) && !item.category.equals(v.name, true))
+            ItemRow(item, showFolder = showFolder, onToggle = {
                 scope.launch {
                     withContext(Dispatchers.IO) { Actions.setDone(item.id, !item.done) }
                     onChanged()

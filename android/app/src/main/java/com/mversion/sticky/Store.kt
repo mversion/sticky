@@ -205,6 +205,11 @@ class Item(val json: JSONObject) {
     /** Alerts (printer, doorbell, chats) belong to the PC that showed them. */
     val syncs get() = source.isEmpty()
 
+    /** Shows in this folder's list: its own folder, and Today also gathers anything due today. */
+    fun inFolder(folder: String): Boolean =
+        category.equals(folder, true) ||
+            (folder.equals("today", true) && due?.toLocalDate() == OffsetDateTime.now().toLocalDate())
+
     /**
      * Search, the same way as the Windows app: every word typed must appear somewhere in the text,
      * notes, steps, folder, tags or alert detail. Punctuation counts as a space, so "ai pet" finds

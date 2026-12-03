@@ -181,6 +181,13 @@ impl Item {
         self.source.is_empty()
     }
 
+    /// Whether the item shows in `folder`'s list: its own folder, and with `gather_today` the Today
+    /// folder also lists anything due today from every other folder (it stays in its own as well).
+    pub fn in_folder(&self, folder: &str, gather_today: bool) -> bool {
+        self.category == folder
+            || (gather_today && folder.eq_ignore_ascii_case("today") && self.due.is_some_and(|d| d.date_naive() == Local::now().date_naive()))
+    }
+
     /// Does the item match a search? Every word typed has to turn up somewhere: the text, notes,
     /// steps, folder, tags or an alert's details. Punctuation counts as a space, so "ai pet" finds
     /// "github.com/x/ai-pet", and "aipet" finds it too.
