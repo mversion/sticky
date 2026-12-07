@@ -179,21 +179,32 @@ fn add(text: &str) {
 
 /// `sticky alert Print done --detail "Took 2h" --picture C:\shot.jpg`
 fn alert(args: &[String]) {
-    let (mut text, mut detail, mut pic) = (vec![], String::new(), None);
+    let (mut text, mut detail, mut pic, mut error) = (vec![], String::new(), None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--detail" => detail = it.next().cloned().unwrap_or_default(),
             "--picture" => pic = it.next().cloned(),
+            // an error: a red glowing pop-up, bigger detail text, stays until closed
+            "--error" => error = true,
             _ => text.push(a.clone()),
         }
     }
     let text = text.join(" ");
     if text.trim().is_empty() {
-        eprintln!("usage: sticky alert <text> [--detail <text>] [--picture <file>]");
+        eprintln!("usage: sticky alert <text> [--detail <text>] [--picture <file>] [--error]");
         return;
     }
     daemon::ensure_running();
     let picture = pic.and_then(|p| std::fs::read(p).ok()).and_then(|b| picture::save(&b));
-    ha::add_alert(&text, &detail, "Alert", picture);
+    if error {
+        // built whole before it's added, so it pops up red from the start
+        let mut item = ha::new_alert(&text, &detail, "Alert");
+        item.picture = picture;
+        item.priority = store::Priority::High;
+        let id = store::update(|d| d.add(item));
+        store::log("alert from alert (error)", id, &text);
+    } else {
+        ha::add_alert(&text, &detail, "Alert", picture);
+    }
 }

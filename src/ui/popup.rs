@@ -38,7 +38,14 @@ struct Popup {
     dragged: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// When it came on screen, or the mouse last left it (the home-alert close timer)
     shown: chrono::DateTime<Local>,
+    /// An error alert (`sticky alert --error`, a high-priority alert): red glowing border,
+    /// bigger detail text, and it stays until closed
+    error: bool,
+    opened: std::time::Instant,
 }
+
+/// How long an error alert's glow pulses before it holds steady
+const GLOW_PULSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 const W: f32 = 400.0;
 /// How long the doorbell picture stays live after it pops up, or after a click
@@ -50,9 +57,10 @@ pub fn run(id: u64, _slot: i32, was: i64) {
     let Some(item) = data.get(id).cloned() else { return };
     let settings = Settings::load();
     let was = (was > 0).then(|| Local.timestamp_opt(was, 0).single()).flatten().or(item.due).unwrap_or_else(Local::now);
+    let error = !item.source.is_empty() && item.priority == crate::store::Priority::High;
     let vb = egui::ViewportBuilder::default()
         .with_title(format!("Sticky reminder {id}"))
-        .with_inner_size(Vec2::new(W, 150.0))
+        .with_inner_size(Vec2::new(W, if error { 200.0 } else { 150.0 }))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top()
@@ -68,7 +76,8 @@ pub fn run(id: u64, _slot: i32, was: i64) {
             let hwnd = win::hwnd_from(cc);
             let dragged = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             if let Some(h) = hwnd {
-                win::style_window(h, Some(u32::from_le_bytes([pal.accent.r(), pal.accent.g(), pal.accent.b(), 0])));
+                let edge = if error { pal.red } else { pal.accent };
+                win::style_window(h, Some(u32::from_le_bytes([edge.r(), edge.g(), edge.b(), 0])));
                 // newest on the outside: the order is when it popped up
                 let order = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as isize).unwrap_or(1).max(1);
                 win::mark_popup(h, order);
@@ -109,6 +118,8 @@ pub fn run(id: u64, _slot: i32, was: i64) {
                 open: item.open.clone(),
                 dragged,
                 shown: Local::now(),
+                error,
+                opened: std::time::Instant::now(),
             }))
         }),
     );
@@ -284,13 +295,27 @@ impl eframe::App for Popup {
         let alert = !self.source.is_empty();
         let r = egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel).inner_margin(Margin { left: 18, right: 14, top: 14, bottom: 14 })).show(ui, |ui| {
             let top = ui.cursor().top();
+            let accent = if self.error { pal.red } else { pal.accent };
             // accent bar
             let full = ui.ctx().content_rect();
-            ui.painter().rect_filled(egui::Rect::from_min_size(full.left_top(), Vec2::new(4.0, full.height())), CornerRadius::ZERO, pal.accent);
+            ui.painter().rect_filled(egui::Rect::from_min_size(full.left_top(), Vec2::new(4.0, full.height())), CornerRadius::ZERO, accent);
+            if self.error {
+                // a red glow around the edge: pulses for the first minute, then holds steady
+                let t = self.opened.elapsed();
+                let k = if t < GLOW_PULSE { 0.65 + 0.35 * (t.as_secs_f32() * 3.0).sin().abs() } else { 0.8 };
+                for i in 0..7 {
+                    let a = (k * 150.0 * (1.0 - i as f32 / 7.0).powi(2)) as u8;
+                    let c = egui::Color32::from_rgba_unmultiplied(pal.red.r(), pal.red.g(), pal.red.b(), a);
+                    ui.painter().rect_stroke(full.shrink(i as f32 * 1.5), CornerRadius::same(8), egui::Stroke::new(2.0, c), egui::StrokeKind::Inside);
+                }
+                if t < GLOW_PULSE {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+                }
+            }
             ui.horizontal(|ui| {
-                ui.label(icon(ic::BELL, 15.0, pal.accent));
-                let head = if self.source.is_empty() { "REMINDER".to_string() } else { self.source.to_uppercase() };
-                ui.label(RichText::new(head).size(11.0).color(pal.accent).strong());
+                ui.label(icon(ic::BELL, 15.0, accent));
+                let head = if self.error { "ERROR".to_string() } else if self.source.is_empty() { "REMINDER".to_string() } else { self.source.to_uppercase() };
+                ui.label(RichText::new(head).size(11.0).color(accent).strong());
                 let ago = (Local::now() - self.was).num_minutes();
                 let when = store::describe_due(self.was, false, self.settings.use_24h);
                 let txt = if ago >= 2 { format!("{when} · {ago} min ago") } else { when };
@@ -310,8 +335,17 @@ impl eframe::App for Popup {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(&self.text).font(semi(18.0 * self.settings.font_scale)).color(pal.text)).wrap());
             if !self.detail.is_empty() {
-                ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(&self.detail).size(13.0 * self.settings.font_scale).color(pal.dim)).wrap());
+                if self.error {
+                    // each line is an error to read: bigger, brighter, a gap between them
+                    ui.add_space(6.0);
+                    for line in self.detail.lines().filter(|l| !l.trim().is_empty()) {
+                        ui.add(egui::Label::new(RichText::new(line).size(14.0 * self.settings.font_scale).color(pal.text)).wrap());
+                        ui.add_space(4.0);
+                    }
+                } else {
+                    ui.add_space(2.0);
+                    ui.add(egui::Label::new(RichText::new(&self.detail).size(13.0 * self.settings.font_scale).color(pal.dim)).wrap());
+                }
             }
             if !self.steps.is_empty() {
                 ui.add_space(4.0);
@@ -375,7 +409,8 @@ impl eframe::App for Popup {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let label = if alert { format!("{}  Close", ic::CLOSE) } else { format!("{}  Done", ic::CHECK) };
-                let done = egui::Button::new(RichText::new(label).color(pal.on_accent)).fill(pal.accent).min_size(Vec2::new(96.0, 30.0));
+                let (fill, ink) = if self.error { (pal.red, egui::Color32::WHITE) } else { (pal.accent, pal.on_accent) };
+                let done = egui::Button::new(RichText::new(label).color(ink)).fill(fill).min_size(Vec2::new(96.0, 30.0));
                 if ui.add(done).clicked() {
                     if alert {
                         store::close_alert(self.id);
@@ -439,7 +474,7 @@ impl eframe::App for Popup {
             }
             ui.cursor().top() - top
         });
-        let h = (r.inner.ceil() + 28.0).clamp(100.0, 800.0);
+        let h = (r.inner.ceil() + 28.0).clamp(if self.error { 200.0 } else { 100.0 }, 800.0);
         if (h - self.last_h).abs() > 1.0 {
             self.last_h = h;
             // the stack keeper moves it to fit its new height
@@ -448,7 +483,8 @@ impl eframe::App for Popup {
         // a home alert (printer, doorbell, Home Assistant, webhook) closes itself after a while;
         // chat alerts and your own reminders wait for you. The mouse on it holds the timer.
         let mins = self.settings.alert_close_minutes as i64;
-        if alert && mins > 0 && !self.open.starts_with("beeper:") && !close {
+        // an error stays until it's been read and closed
+        if alert && mins > 0 && !self.error && !self.open.starts_with("beeper:") && !close {
             if ctx.input(|i| i.pointer.has_pointer()) {
                 self.shown = Local::now();
             } else if Local::now() - self.shown >= chrono::Duration::minutes(mins) {
