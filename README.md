@@ -85,7 +85,9 @@ pop-up (it runs `rustdesk.exe --connect <id>`, so a saved password is used) and 
 the text; `open: beeper:<chat id>` gives Open in Beeper. For example, an automation that waits for
 a wake-on-LAN switch's PC to answer after someone turns it on can pop up "PC is on, connect".
 
-Locally, `sticky alert <text> [--detail <text>] [--picture <file>]` pops one up from a script.
+Locally, `sticky alert <text> [--detail <text>] [--picture <file>] [--error|--stay]` pops one up
+from a script. `--error` makes it a red error alert; `--stay` keeps an ordinary alert on screen
+until you close it (the issues tracker's "ready to check" alerts use this).
 
 An alert isn't a task: **Close** (or ticking it in the list) removes it rather than counting it as
 done. Pop-ups stack in the corner from Settings, oldest nearest the corner; when one closes the
@@ -94,7 +96,8 @@ others slide along to fill the gap. Drag one away and it stays where you put it.
 Home alerts (the printer, the doorbell, Home Assistant automations, webhooks and `sticky alert`)
 close themselves after 5 minutes on screen, so you don't come back to a pile of them. The mouse
 on a pop-up holds the timer. Change the time, or 0 to keep them, in Settings > Reminders >
-Close home alerts after. Chat alerts and your own reminders always wait for you.
+Close home alerts after. Chat alerts, your own reminders, error alerts and alerts sent with
+`--stay` always wait for you.
 
 ## Chat alerts through Beeper
 
@@ -154,7 +157,7 @@ sticky note                 the desktop note        sticky export           all 
 sticky kite [keyword]       add the Kite runner     sticky update           install the latest release
 sticky setup                installer window        sticky install          install without a window
 sticky uninstall [--quiet]  remove it               sticky version
-sticky alert <text> [--detail <text>] [--picture <file>]   pop up an alert now
+sticky alert <text> [--detail <text>] [--picture <file>] [--error|--stay]   pop up an alert now
 sticky delete <id>          delete an item          sticky sync             sync now
 ```
 

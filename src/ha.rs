@@ -219,6 +219,7 @@ pub fn new_alert(text: &str, detail: &str, source: &str) -> Item {
         sound: String::new(),
         live: String::new(),
         open: String::new(),
+        stay: false,
         uid: String::new(),
         updated: 0,
         dirty: false,

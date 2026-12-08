@@ -9,7 +9,7 @@
 //!   sticky popup <id> <slot> <t> a reminder pop-up (started by the helper)
 //!   sticky done|undo <id>        tick or untick an item (the desk dashboard uses this)
 //!   sticky kite [keyword]        add the Kite runner command
-//!   sticky alert <text> [--detail <text>] [--picture <file>]   pop up an alert now (for scripts)
+//!   sticky alert <text> [--detail <text>] [--picture <file>] [--error|--stay]   pop up an alert now (for scripts)
 //!   sticky export                print all items as JSON (for scripts)
 //!   sticky update [--auto]       install the latest GitHub release if it's newer
 //!   sticky setup                 the installer window (also what sticky-setup.exe shows)
@@ -179,7 +179,7 @@ fn add(text: &str) {
 
 /// `sticky alert Print done --detail "Took 2h" --picture C:\shot.jpg`
 fn alert(args: &[String]) {
-    let (mut text, mut detail, mut pic, mut error) = (vec![], String::new(), None, false);
+    let (mut text, mut detail, mut pic, mut error, mut stay) = (vec![], String::new(), None, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -187,12 +187,14 @@ fn alert(args: &[String]) {
             "--picture" => pic = it.next().cloned(),
             // an error: a red glowing pop-up, bigger detail text, stays until closed
             "--error" => error = true,
+            // a normal alert that stays until closed instead of closing itself after a while
+            "--stay" => stay = true,
             _ => text.push(a.clone()),
         }
     }
     let text = text.join(" ");
     if text.trim().is_empty() {
-        eprintln!("usage: sticky alert <text> [--detail <text>] [--picture <file>] [--error]");
+        eprintln!("usage: sticky alert <text> [--detail <text>] [--picture <file>] [--error|--stay]");
         return;
     }
     daemon::ensure_running();
@@ -204,6 +206,13 @@ fn alert(args: &[String]) {
         item.priority = store::Priority::High;
         let id = store::update(|d| d.add(item));
         store::log("alert from alert (error)", id, &text);
+    } else if stay {
+        // built whole before it's added, so the pop-up never starts its close timer
+        let mut item = ha::new_alert(&text, &detail, "Alert");
+        item.picture = picture;
+        item.stay = true;
+        let id = store::update(|d| d.add(item));
+        store::log("alert from alert (stays)", id, &text);
     } else {
         ha::add_alert(&text, &detail, "Alert", picture);
     }

@@ -135,6 +135,10 @@ pub struct Item {
     /// Where the alert's Open button goes: "beeper:<chat id>" opens that chat in Beeper.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub open: String,
+    /// An alert that stays on screen until it's closed (`sticky alert --stay`), instead of
+    /// closing itself like a home alert. Alerts stay on this PC, so this never syncs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stay: bool,
     /// Sync: the item's id on every device (empty for alerts, which stay on this PC).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub uid: String,

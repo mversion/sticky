@@ -41,6 +41,8 @@ struct Popup {
     /// An error alert (`sticky alert --error`, a high-priority alert): red glowing border,
     /// bigger detail text, and it stays until closed
     error: bool,
+    /// `sticky alert --stay`: a normal-looking alert that waits until it's closed
+    stay: bool,
     opened: std::time::Instant,
 }
 
@@ -119,6 +121,7 @@ pub fn run(id: u64, _slot: i32, was: i64) {
                 dragged,
                 shown: Local::now(),
                 error,
+                stay: item.stay,
                 opened: std::time::Instant::now(),
             }))
         }),
@@ -483,8 +486,8 @@ impl eframe::App for Popup {
         // a home alert (printer, doorbell, Home Assistant, webhook) closes itself after a while;
         // chat alerts and your own reminders wait for you. The mouse on it holds the timer.
         let mins = self.settings.alert_close_minutes as i64;
-        // an error stays until it's been read and closed
-        if alert && mins > 0 && !self.error && !self.open.starts_with("beeper:") && !close {
+        // an error, and an alert sent with --stay, stays until it's been read and closed
+        if alert && mins > 0 && !self.error && !self.stay && !self.open.starts_with("beeper:") && !close {
             if ctx.input(|i| i.pointer.has_pointer()) {
                 self.shown = Local::now();
             } else if Local::now() - self.shown >= chrono::Duration::minutes(mins) {
