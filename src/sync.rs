@@ -89,10 +89,22 @@ fn error_text(code: u32, body: &[u8]) -> String {
 
 // ---------------------------------------------------------------- signing in
 
-/// Sign in with Google: opens the browser on Google's account picker, waits (up to 5 minutes)
-/// for the answer on a local port, and hands the one-time code to the server, which swaps it
-/// (the app's secret stays on the server). Returns the account's email.
-pub fn sign_in(server: &str) -> Result<String, String> {
+/// What the settings page shows while signing in, and its Cancel.
+#[derive(Default)]
+pub struct SignInProgress {
+    /// Google's sign-in link, once the server has said which app to use (for Copy link)
+    pub link: Option<String>,
+    /// Why the browser didn't open, when it didn't
+    pub open_error: Option<String>,
+    /// Set by Cancel; the wait stops within a moment
+    pub cancel: bool,
+}
+pub type Progress = std::sync::Arc<std::sync::Mutex<SignInProgress>>;
+
+/// Sign in with Google: opens the browser on Google's account picker, waits (up to 5 minutes,
+/// or until Cancel) for the answer on a local port, and hands the one-time code to the server,
+/// which swaps it (the app's secret stays on the server). Returns the account's email.
+pub fn sign_in(server: &str, progress: &Progress) -> Result<String, String> {
     use crate::beeper::{b64url, enc, query_params, random_hex};
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -120,13 +132,20 @@ pub fn sign_in(server: &str) -> Result<String, String> {
         enc(&redirect),
         enc("openid email profile")
     );
-    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &auth]).spawn().map_err(|e| e.to_string())?;
+    let opened = crate::win::open_url(&auth);
+    if let Ok(mut p) = progress.lock() {
+        p.link = Some(auth.clone());
+        p.open_error = opened.err();
+    }
 
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(300);
     let code = loop {
+        if progress.lock().is_ok_and(|p| p.cancel) {
+            return Err("Sign-in cancelled.".into());
+        }
         if Instant::now() > end {
-            return Err("No answer from Google within 5 minutes".into());
+            return Err("No answer from Google within 5 minutes. Try again, or use Copy link and paste it into your browser.".into());
         }
         let mut conn = match listener.accept() {
             Ok((c, _)) => c,

@@ -519,3 +519,21 @@ pub fn rustdesk_connect(id: &str) -> bool {
 pub fn open_path(p: &std::path::Path) {
     let _ = std::process::Command::new("explorer.exe").arg(p).spawn();
 }
+
+/// Open a web link in the default browser with the shell's own call (rundll32's url.dll
+/// fails without a word on some PCs). Falls back to explorer.exe. Err says why when both fail.
+pub fn open_url(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    // ShellExecute may hand over to COM shell extensions, so the calling thread needs COM
+    unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+    let (verb, target) = (wide("open"), wide(url));
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
+    if r > 32 {
+        return Ok(());
+    }
+    match std::process::Command::new("explorer.exe").arg(url).spawn() {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("Windows couldn't open your browser (code {r}, then {e})")),
+    }
+}

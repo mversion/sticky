@@ -315,7 +315,7 @@ pub fn connect() -> Result<String, String> {
         enc(&client_id),
         enc(&redirect)
     );
-    std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", &url]).spawn().map_err(|e| e.to_string())?;
+    crate::win::open_url(&url)?;
 
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let end = Instant::now() + Duration::from_secs(300);

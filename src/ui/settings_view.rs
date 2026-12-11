@@ -570,6 +570,8 @@ fn ha_control(ui: &mut egui::Ui, pal: &Pal, key: &str, s: &mut Settings, ha: &mu
 pub struct SyncUi {
     /// The answer from Sign in (runs in the background while the browser is open)
     signing_in: Shared<Result<String, String>>,
+    /// Google's link and Cancel while signing in
+    progress: crate::sync::Progress,
     /// The answer from Sync now
     syncing: Shared<Result<(usize, usize), String>>,
     busy: bool,
@@ -651,22 +653,55 @@ fn sync_row(ui: &mut egui::Ui, pal: &Pal, u: &mut SyncUi) {
             }
         });
     } else {
+        let (link, open_error) = u.progress.lock().map(|p| (p.link.clone(), p.open_error.clone())).unwrap_or_default();
         ui.horizontal(|ui| {
-            let label = if u.busy { "Waiting for Google…" } else { "Sign in with Google" };
+            let label = match (u.busy, &link) {
+                (false, _) => "Sign in with Google",
+                (true, None) => "Asking the server…",
+                (true, Some(_)) => "Waiting for Google…",
+            };
             let tip = "Opens Google's sign-in in your browser. Pick your Gmail account there.";
             if ui.add_enabled(!u.busy, egui::Button::new(label)).on_hover_text(tip).clicked() {
                 u.busy = true;
-                u.msg = "Pick your Google account on the page that just opened in your browser.".into();
+                u.msg.clear();
+                u.progress = Default::default();
                 let slot = u.signing_in.clone();
+                let progress = u.progress.clone();
                 let ctx = ui.ctx().clone();
                 let server = u.server.clone();
                 std::thread::spawn(move || {
-                    let r = crate::sync::sign_in(&server);
+                    let r = crate::sync::sign_in(&server, &progress);
                     *slot.lock().unwrap() = Some(r);
                     ctx.request_repaint();
                 });
             }
+            if u.busy {
+                if let Some(l) = &link {
+                    if ui.button("Open again").on_hover_text("Opens Google's sign-in page in your browser again").clicked() {
+                        if let Ok(mut p) = u.progress.lock() {
+                            p.open_error = crate::win::open_url(l).err();
+                        }
+                    }
+                    if ui.button("Copy link").on_hover_text("Copies the sign-in link: paste it into your browser's address bar on this PC").clicked() {
+                        ui.ctx().copy_text(l.clone());
+                        u.msg = "Link copied. Paste it into your browser's address bar on this PC.".into();
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    if let Ok(mut p) = u.progress.lock() {
+                        p.cancel = true;
+                    }
+                }
+            }
         });
+        if u.busy && u.msg.is_empty() {
+            let hint = match (&link, &open_error) {
+                (None, _) => "Getting Google's sign-in page from the server…".to_string(),
+                (Some(_), Some(e)) => format!("{e}. Click Copy link and paste it into your browser."),
+                (Some(_), None) => "Pick your Google account in your browser. No browser window? Click Open again, or Copy link and paste it into your browser.".into(),
+            };
+            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(pal.dim)).wrap());
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Server").size(12.0).color(pal.faint));
