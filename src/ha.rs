@@ -347,6 +347,13 @@ struct Printer {
     camera: Option<String>,
     file_id: String,
     duration_id: String,
+    layer_id: String,
+    progress_id: String,
+    /// The latest camera frame taken while still printing (from 95% on, every layer, and once
+    /// more past 98%): by the time the state says "complete" the printer has parked its head and
+    /// lowered the bed, so the finished pop-up shows this one instead.
+    last_frame: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    past_98: bool,
 }
 
 struct Doorbell {
@@ -517,10 +524,20 @@ impl Session<'_> {
         let name = printer_name(entry["attributes"]["friendly_name"].as_str().unwrap_or(""));
         let base = state_id.trim_start_matches("sensor.").trim_end_matches("_current_print_state").to_string();
         let camera = pick_camera(&s.ha_camera, &state_id, cameras);
-        let p = Printer { state_id: state_id.clone(), name: name.clone(), camera: camera.clone(), file_id: format!("sensor.{base}_filename"), duration_id: format!("sensor.{base}_print_duration") };
+        let p = Printer {
+            state_id: state_id.clone(),
+            name: name.clone(),
+            camera: camera.clone(),
+            file_id: format!("sensor.{base}_filename"),
+            duration_id: format!("sensor.{base}_print_duration"),
+            layer_id: format!("sensor.{base}_current_layer"),
+            progress_id: format!("sensor.{base}_progress"),
+            last_frame: Default::default(),
+            past_98: false,
+        };
         for x in list {
             if let Some(e) = x["entity_id"].as_str()
-                && (e == p.state_id || e == p.file_id || e == p.duration_id)
+                && (e == p.state_id || e == p.file_id || e == p.duration_id || e == p.layer_id || e == p.progress_id)
             {
                 self.states.insert(e.to_string(), json!({"s": x["state"], "a": x["attributes"]}));
             }
@@ -536,7 +553,7 @@ impl Session<'_> {
             st.last_print_end = Local::now().timestamp() as f64;
         }
         save_status(&st);
-        let ids = vec![p.state_id.clone(), p.file_id.clone(), p.duration_id.clone()];
+        let ids = vec![p.state_id.clone(), p.file_id.clone(), p.duration_id.clone(), p.layer_id.clone(), p.progress_id.clone()];
         self.printer = Some(p);
         // last_changed alone isn't proof: a Home Assistant restart resets it on every entity, so a
         // print that finished hours ago looks like it just ended. Only a print that was actually
@@ -603,6 +620,7 @@ impl Session<'_> {
         let print_id = self.printer.as_ref().map(|p| p.state_id.clone());
         let door_id = self.doorbell.as_ref().map(|d| d.sensor.clone());
         let print_before = print_id.as_deref().map(|i| state_of(&self.states, i));
+        let layer_before = self.printer.as_ref().map(|p| state_of(&self.states, &p.layer_id));
         let door_before = door_id.as_deref().map(|i| state_of(&self.states, i));
         if let Some(a) = ev["a"].as_object() {
             for (k, v) in a {
@@ -621,6 +639,13 @@ impl Session<'_> {
                         cur.insert(ak.clone(), av.clone());
                     }
                 }
+            }
+        }
+        if let (Some(id), Some(before)) = (&print_id, &print_before) {
+            let after = state_of(&self.states, id);
+            if after == "printing" {
+                let layer_after = self.printer.as_ref().map(|p| state_of(&self.states, &p.layer_id));
+                self.print_progress(before != "printing" && before != "paused", layer_before != layer_after);
             }
         }
         if let (Some(id), Some(before)) = (&print_id, print_before) {
@@ -657,6 +682,32 @@ impl Session<'_> {
         add_alert_with("Someone's at the door", &detail, "Doorbell", picture, "doorbell", d.camera.as_deref().unwrap_or(""));
     }
 
+    /// While printing: keep the latest frame from near the end (as Home Assistant's own "final frame"
+    /// automations do), so the finished pop-up shows the print before the bed moves away.
+    fn print_progress(&mut self, started: bool, layer_changed: bool) {
+        let progress = self.printer.as_ref().and_then(|p| self.states.get(&p.progress_id)).and_then(|x| x["s"].as_str()).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+        let Some(p) = self.printer.as_mut() else { return };
+        if started {
+            *p.last_frame.lock().unwrap() = None;
+            p.past_98 = false;
+            return;
+        }
+        let late_layer = progress > 94.0 && layer_changed;
+        let crossed_98 = progress > 98.0 && !p.past_98;
+        if !(late_layer || crossed_98) {
+            return;
+        }
+        p.past_98 |= progress > 98.0;
+        let Some(cam) = p.camera.clone() else { return };
+        let (url, token, slot) = (self.conn.url.clone(), self.conn.token.clone(), p.last_frame.clone());
+        // in the background: a camera answer can take a second and the websocket must keep up
+        std::thread::spawn(move || match net::get(&url, &format!("/api/camera_proxy/{cam}"), Some(&token)) {
+            Ok(b) if !b.is_empty() => *slot.lock().unwrap() = Some(b),
+            Ok(_) => {}
+            Err(e) => store::log("home assistant", 0, &format!("in-print photo from {cam}: {e}")),
+        });
+    }
+
     fn print_ended(&mut self, state: &str, at: f64, late: bool) {
         let Some(p) = &self.printer else { return };
         let what = match state {
@@ -680,13 +731,19 @@ impl Session<'_> {
             let t = DateTime::from_timestamp(at as i64, 0).map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now);
             detail.push(format!("ended {}", store::describe_due(t, false, false)));
         }
-        let picture = p.camera.as_ref().and_then(|c| match net::get(&self.conn.url, &format!("/api/camera_proxy/{c}"), Some(&self.conn.token)) {
-            Ok(b) => crate::picture::save(&b),
-            Err(e) => {
-                store::log("home assistant", 0, &format!("photo from {c}: {e}"));
-                None
-            }
-        });
+        // a finished print: the last frame from before the bed lowered; otherwise (failed, cancelled,
+        // or none taken) the camera as it is now
+        let kept = p.last_frame.lock().unwrap().take().filter(|_| state == "complete" && !late);
+        let picture = match kept {
+            Some(b) => crate::picture::save(&b),
+            None => p.camera.as_ref().and_then(|c| match net::get(&self.conn.url, &format!("/api/camera_proxy/{c}"), Some(&self.conn.token)) {
+                Ok(b) => crate::picture::save(&b),
+                Err(e) => {
+                    store::log("home assistant", 0, &format!("photo from {c}: {e}"));
+                    None
+                }
+            }),
+        };
         add_alert(&text, &detail.join(" · "), "3D printer", picture);
         let mut st = load_status();
         st.last_print_end = st.last_print_end.max(at);
