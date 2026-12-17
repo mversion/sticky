@@ -187,7 +187,7 @@ impl eframe::App for Note {
             ui.painter().hline(line.x_range(), line.top(), egui::Stroke::new(1.0, ink.gamma_multiply(0.15)));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let opts = RowOpts { show_category: false, selected: false, compact: true };
+                let opts = RowOpts { show_category: false, selected: false, compact: true, picked: false, drag_count: 1 };
                 for id in &open_ids {
                     if let Some(it) = self.data.get(*id) {
                         match item_row(ui, it, &pal, &self.settings, &opts) {
@@ -203,7 +203,7 @@ impl eframe::App for Note {
                                 });
                             }
                             RowAct::Open => crate::daemon::open_ui("full"),
-                            RowAct::None => {}
+                            RowAct::None | RowAct::Pick | RowAct::PickRange => {}
                         }
                     }
                 }

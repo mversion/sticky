@@ -370,6 +370,10 @@ pub enum RowAct {
     Open,
     Delete,
     Pin,
+    /// Ctrl-click: add to or take out of the selection
+    Pick,
+    /// Shift-click: select from the last picked row to this one
+    PickRange,
 }
 
 /// Paint a round checkbox in `rect`. The row handles the click (see `item_row`).
@@ -391,6 +395,10 @@ pub struct RowOpts {
     pub show_category: bool,
     pub selected: bool,
     pub compact: bool,
+    /// Part of a multi-selection (Ctrl or Shift click)
+    pub picked: bool,
+    /// How many items a drag from this row carries (the whole selection when it's picked)
+    pub drag_count: usize,
 }
 
 /// One item: checkbox, text, and a line of chips. Hover shows pin and delete.
@@ -526,7 +534,9 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
         egui::Area::new(egui::Id::unique("drag-ghost")).order(egui::Order::Tooltip).fixed_pos(p + Vec2::new(14.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
             egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.accent)).corner_radius(CornerRadius::same(7)).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
                 let t: String = it.text.chars().take(48).collect();
-                ui.label(RichText::new(if it.text.chars().count() > 48 { format!("{t}…") } else { t }).color(pal.text).size(13.0));
+                let t = if it.text.chars().count() > 48 { format!("{t}…") } else { t };
+                let t = if o.drag_count > 1 { format!("{} items", o.drag_count) } else { t };
+                ui.label(RichText::new(t).color(pal.text).size(13.0));
             });
         });
     }
@@ -540,7 +550,9 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
     if on_tick {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let fill = if o.selected {
+    let fill = if o.picked {
+        pal.accent.gamma_multiply(0.22)
+    } else if o.selected {
         pal.accent.gamma_multiply(0.13)
     } else if hovered {
         pal.hover
@@ -585,7 +597,16 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
     }
     if act == RowAct::None && resp.clicked() && !on_link {
         let at = resp.interact_pointer_pos();
-        act = if tick_zone.zip(at).is_some_and(|(z, p)| z.contains(p)) { RowAct::Toggle } else { RowAct::Open };
+        let m = ui.input(|i| i.modifiers);
+        act = if tick_zone.zip(at).is_some_and(|(z, p)| z.contains(p)) {
+            RowAct::Toggle
+        } else if m.shift {
+            RowAct::PickRange
+        } else if m.command {
+            RowAct::Pick
+        } else {
+            RowAct::Open
+        };
     }
     act
 }

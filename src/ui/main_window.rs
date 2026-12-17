@@ -67,6 +67,13 @@ pub struct MainApp {
     /// Sidebar: the name being typed for a new folder, and a folder being renamed (old, new).
     new_folder: Option<String>,
     renaming: Option<(String, String)>,
+    /// Multi-selection (Ctrl or Shift click), in the order picked; `anchor` is where a Shift
+    /// range starts. `shown` collects this frame's rows in screen order for the next Shift click.
+    picked: Vec<u64>,
+    anchor: Option<u64>,
+    shown: Vec<u64>,
+    shown_prev: Vec<u64>,
+    pick_view: Option<View>,
     ctx: egui::Context,
 }
 
@@ -138,6 +145,11 @@ pub fn run(mode: &str) {
                 frames: 0,
                 new_folder: None,
                 renaming: None,
+                picked: vec![],
+                anchor: None,
+                shown: vec![],
+                shown_prev: vec![],
+                pick_view: None,
                 ctx: cc.egui_ctx.clone(),
             };
             // for screenshots: open an item's editor straight away
@@ -250,7 +262,44 @@ impl MainApp {
                     }
                 });
             }
+            RowAct::Pick => {
+                if self.picked.is_empty()
+                    && let Some(e) = self.editor.as_ref().filter(|e| e.id != id)
+                {
+                    // the item open in the editor counts as the first pick
+                    self.picked.push(e.id);
+                }
+                if let Some(n) = self.picked.iter().position(|&x| x == id) {
+                    self.picked.remove(n);
+                } else {
+                    self.picked.push(id);
+                }
+                self.anchor = Some(id);
+                return;
+            }
+            RowAct::PickRange => {
+                let from = self.anchor.or(self.editor.as_ref().map(|e| e.id)).and_then(|a| self.shown_prev.iter().position(|&x| x == a));
+                let to = self.shown_prev.iter().position(|&x| x == id);
+                match (from, to) {
+                    (Some(a), Some(b)) => {
+                        for &x in &self.shown_prev[a.min(b)..=a.max(b)] {
+                            if !self.picked.contains(&x) {
+                                self.picked.push(x);
+                            }
+                        }
+                    }
+                    _ => {
+                        if !self.picked.contains(&id) {
+                            self.picked.push(id);
+                        }
+                        self.anchor = Some(id);
+                    }
+                }
+                return;
+            }
             RowAct::Open => {
+                self.picked.clear();
+                self.anchor = None;
                 if self.editor.as_ref().is_some_and(|e| e.id == id) {
                     self.editor = None;
                 } else if let Some(i) = self.data.get(id) {
@@ -274,23 +323,93 @@ impl MainApp {
         self.reload();
     }
 
-    /// An item dragged onto a folder in the sidebar.
+    /// An item dragged onto a folder in the sidebar: the whole selection when it's part of one.
     fn move_to_folder(&mut self, id: u64, folder: String) {
-        let text = store::update(|d| {
-            let i = d.get_mut(id)?;
-            if i.category == folder {
-                return None;
+        let ids = if self.picked.contains(&id) { std::mem::take(&mut self.picked) } else { vec![id] };
+        self.move_items(&ids, &folder);
+    }
+
+    fn move_items(&mut self, ids: &[u64], folder: &str) {
+        let moved = store::update(|d| {
+            let mut moved = vec![];
+            for &id in ids {
+                if let Some(i) = d.get_mut(id)
+                    && i.category != folder
+                {
+                    i.category = folder.to_string();
+                    moved.push((id, i.text.clone()));
+                }
             }
-            i.category = folder.clone();
-            Some(i.text.clone())
+            moved
         });
-        if let Some(t) = text {
-            store::log("moved", id, &format!("{t} to {folder}"));
-            if let Some(e) = self.editor.as_mut().filter(|e| e.id == id) {
-                e.category = folder;
-            }
+        for (id, t) in &moved {
+            store::log("moved", *id, &format!("{t} to {folder}"));
         }
+        if let Some(e) = self.editor.as_mut().filter(|e| ids.contains(&e.id)) {
+            e.category = folder.to_string();
+        }
+        if moved.len() > 1 {
+            self.flash = Some((format!("Moved {} items to {folder}", moved.len()), std::time::Instant::now()));
+        }
+        self.anchor = None;
         self.reload();
+    }
+
+    /// The bar over the list while items are picked: move them, tick them off, or let go.
+    fn picked_bar(&mut self, ui: &mut egui::Ui) {
+        if self.picked.is_empty() {
+            return;
+        }
+        let pal = self.pal;
+        let mut move_to: Option<String> = None;
+        let mut done = false;
+        let mut clear = false;
+        egui::Frame::new().fill(pal.accent.gamma_multiply(0.12)).stroke(Stroke::new(1.0, pal.accent.gamma_multiply(0.5))).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let n = self.picked.len();
+                ui.label(RichText::new(format!("{n} selected")).color(pal.text).strong());
+                ui.label(RichText::new("· drag onto a folder, or").color(pal.dim).size(12.0));
+                ui.menu_button("Move to…", |ui| {
+                    for c in &self.settings.categories {
+                        let (g, col) = folder_look(&self.settings, c);
+                        let hit = ui.horizontal(|ui| {
+                            ui.label(icon(g, 14.0, col.unwrap_or(pal.dim)));
+                            ui.add(egui::Button::new(c.as_str()).frame(false)).clicked()
+                        });
+                        if hit.inner {
+                            move_to = Some(c.clone());
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.button("Mark done").clicked() {
+                    done = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Clear").on_hover_text("Esc").clicked() {
+                        clear = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
+        if let Some(f) = move_to {
+            let ids = std::mem::take(&mut self.picked);
+            self.move_items(&ids, &f);
+        } else if done {
+            let ids = std::mem::take(&mut self.picked);
+            for &id in &ids {
+                if self.data.get(id).is_some_and(|i| !i.done) {
+                    store::set_done(id, true);
+                }
+            }
+            self.flash = Some((format!("Marked {} done", ids.len()), std::time::Instant::now()));
+            self.anchor = None;
+            self.reload();
+        } else if clear {
+            self.picked.clear();
+            self.anchor = None;
+        }
     }
 
     /// Add, rename, move or delete a folder from the sidebar. Folders are `settings.categories`;
@@ -522,7 +641,10 @@ impl MainApp {
         for &id in ids {
             let Some(it) = self.data.get(id).cloned() else { continue };
             let selected = self.editor.as_ref().is_some_and(|e| e.id == id);
-            let a = item_row(ui, &it, &self.pal, &self.settings, &RowOpts { show_category: show_cat, selected, compact: self.settings.compact || self.mode == Mode::Capture });
+            let picked = self.picked.contains(&id);
+            let drag_count = if picked { self.picked.len() } else { 1 };
+            self.shown.push(id);
+            let a = item_row(ui, &it, &self.pal, &self.settings, &RowOpts { show_category: show_cat, selected, compact: self.settings.compact || self.mode == Mode::Capture, picked, drag_count });
             if a != RowAct::None {
                 todo.push((id, a));
             }
@@ -1133,6 +1255,15 @@ impl MainApp {
                 self.input_box(ui, false);
                 ui.add_space(10.0);
             }
+            // a new folder or view starts with nothing picked
+            if self.pick_view.as_ref() != Some(&self.view) {
+                self.picked.clear();
+                self.anchor = None;
+                self.pick_view = Some(self.view.clone());
+            }
+            self.shown_prev = std::mem::take(&mut self.shown);
+            self.picked.retain(|id| self.data.get(*id).is_some());
+            self.picked_bar(ui);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if self.searching() {
                     self.search_ui(ui);
@@ -1392,7 +1523,10 @@ impl eframe::App for MainApp {
         if ctrl_f && self.mode == Mode::Full {
             ctx.memory_mut(|m| m.request_focus(egui::Id::unique("main-input")));
         }
-        if esc && self.editor.is_none() {
+        if esc && !self.picked.is_empty() {
+            self.picked.clear();
+            self.anchor = None;
+        } else if esc && self.editor.is_none() {
             if !self.input.is_empty() {
                 self.input.clear();
             } else {

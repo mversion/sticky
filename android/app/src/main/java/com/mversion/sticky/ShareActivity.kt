@@ -100,7 +100,10 @@ fun ShareSheet(shared: Shared.Content, onDone: (Boolean) -> Unit) {
     }
     val p = preview?.takeIf { it.understood }
     val today = folders.firstOrNull { it.name.equals("today", true) }?.name
+    // the folder last shared to (if it still exists), unless the text names one with #folder
+    val last = remember { Account.shareFolder?.let { l -> folders.firstOrNull { it.name.equals(l, true) }?.name } }
     val autoFolder = p?.category
+        ?: last
         ?: if (p?.due != null && today != null && p.due.toLocalDate() == OffsetDateTime.now().toLocalDate()) today else null
         ?: folders.firstOrNull { it.name.equals("up next", true) }?.name
         ?: folders.firstOrNull()?.name ?: "Up next"
@@ -113,6 +116,7 @@ fun ShareSheet(shared: Shared.Content, onDone: (Boolean) -> Unit) {
             withContext(Dispatchers.IO) {
                 val parsed = (preview ?: Actions.parse(text)).let { if (note) it.copy(kind = "note", remind = false) else it }
                 Actions.add(parsed.copy(category = folder), null, notes.trim())
+                Account.shareFolder = folder
             }
             onDone(true)
         }

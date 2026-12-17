@@ -25,6 +25,10 @@ object Account {
         get() = p.getString("token", "") ?: ""
         set(v) = p.edit().putString("token", v).apply()
     val signedIn get() = token.isNotEmpty()
+    /** The folder the last shared item went to; the share sheet starts there next time. */
+    var shareFolder: String?
+        get() = p.getString("share_folder", null)?.ifBlank { null }
+        set(v) = p.edit().putString("share_folder", v ?: "").apply()
     var seq: Long
         get() = p.getLong("seq", 0)
         set(v) = p.edit().putLong("seq", v).apply()
