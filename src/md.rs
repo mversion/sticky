@@ -1,0 +1,540 @@
+//! Formatting in notes: a small part of Markdown, read one line at a time so plain notes look
+//! just as they did. Headings (`# `, `## `, `### `), bullets (`- `), numbered lists (`1. `),
+//! checklists (`- [ ] `), quotes (`> `), a rule (`---`), and inside a line **bold**, *italic*,
+//! ~~struck~~, `code` and links. A picture sits on a line of its own as
+//! `![picture](img:<name>)`, where the name is the start of its SHA-256, so the same picture is
+//! the same file on every device.
+
+use std::ops::Range;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Text,
+    Blank,
+    Heading(u8),
+    Bullet,
+    /// The number as typed, and its mark (`.` or `)`)
+    Number(u32, char),
+    Check(bool),
+    Quote,
+    Rule,
+    Picture(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Line<'a> {
+    pub kind: Kind,
+    /// Nesting level (two spaces or a tab each)
+    pub indent: usize,
+    /// Everything before the text: the indent and the list mark
+    pub prefix: &'a str,
+    pub body: &'a str,
+}
+
+/// What kind of line this is, and where its text starts.
+pub fn line(s: &str) -> Line<'_> {
+    let t = s.trim_start_matches([' ', '\t']);
+    let lead = s.len() - t.len();
+    let indent = s[..lead].chars().map(|c| if c == '\t' { 2 } else { 1 }).sum::<usize>() / 2;
+    let mk = |kind, n: usize| Line { kind, indent, prefix: &s[..lead + n], body: &s[lead + n..] };
+    if t.trim().is_empty() {
+        return mk(Kind::Blank, t.len());
+    }
+    if lead == 0 {
+        for (h, level) in [("### ", 3), ("## ", 2), ("# ", 1)] {
+            if t.starts_with(h) {
+                return mk(Kind::Heading(level), h.len());
+            }
+        }
+    }
+    if let Some(name) = picture(t.trim_end()) {
+        return mk(Kind::Picture(name), t.len());
+    }
+    if matches!(t.trim_end(), "---" | "***" | "___") {
+        return mk(Kind::Rule, t.len());
+    }
+    for b in ["- ", "* ", "+ ", "• "] {
+        if let Some(r) = t.strip_prefix(b) {
+            for (c, done) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
+                if r.starts_with(c) {
+                    return mk(Kind::Check(done), b.len() + c.len());
+                }
+            }
+            for (c, done) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+                if r == c {
+                    return mk(Kind::Check(done), b.len() + c.len());
+                }
+            }
+            return mk(Kind::Bullet, b.len());
+        }
+    }
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    if (1..=3).contains(&digits) {
+        for mark in ['.', ')'] {
+            if t[digits..].starts_with(mark) && t[digits + 1..].starts_with(' ') {
+                return mk(Kind::Number(t[..digits].parse().unwrap_or(1), mark), digits + 2);
+            }
+        }
+    }
+    if t.starts_with("> ") {
+        return mk(Kind::Quote, 2);
+    }
+    if t == ">" {
+        return mk(Kind::Quote, 1);
+    }
+    mk(Kind::Text, 0)
+}
+
+/// The picture's name, when the line is just a picture.
+pub fn picture(t: &str) -> Option<String> {
+    let rest = t.strip_prefix("![")?;
+    let at = rest.find("](img:")?;
+    let name = rest[at + 6..].strip_suffix(')')?;
+    name_ok(name).then(|| name.to_string())
+}
+
+/// A picture name as Sticky makes them: lower-case hex, a dot and the type.
+pub fn name_ok(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    (16..=64).contains(&stem.len()) && stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) && ["png", "jpg", "gif", "webp"].contains(&ext)
+}
+
+/// Every picture the notes use (wherever it is written).
+pub fn pictures(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut rest = text;
+    while let Some(at) = rest.find("](img:") {
+        let tail = &rest[at + 6..];
+        let end = tail.find(')').unwrap_or(tail.len());
+        let name = &tail[..end];
+        if name_ok(name) && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+        rest = &tail[end..];
+    }
+    out
+}
+
+/// The text written for a picture.
+pub fn picture_line(name: &str) -> String {
+    format!("![picture](img:{name})")
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Fmt {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    /// The `**`, `*`, `~~`, backticks and link brackets themselves
+    pub marker: bool,
+    pub link: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub range: Range<usize>,
+    pub fmt: Fmt,
+    pub url: Option<String>,
+}
+
+/// The line's text in runs of the same style, covering every byte (markers included).
+pub fn spans(s: &str) -> Vec<Span> {
+    fn push(out: &mut Vec<Span>, r: Range<usize>, fmt: Fmt, url: Option<String>) {
+        if r.start >= r.end {
+            return;
+        }
+        if url.is_none()
+            && let Some(l) = out.last_mut()
+            && l.fmt == fmt
+            && l.url.is_none()
+            && l.range.end == r.start
+        {
+            l.range.end = r.end;
+            return;
+        }
+        out.push(Span { range: r, fmt, url });
+    }
+    // a mark opens a style when text follows it straight away and the same mark closes it later
+    let opens = |from: usize, m: &str| {
+        let rest = &s[from..];
+        rest.chars().next().is_some_and(|c| !c.is_whitespace()) && rest.find(m).is_some_and(|k| k > 0 && !rest[..k].ends_with(char::is_whitespace))
+    };
+    let word_start = |i: usize| i == 0 || s[..i].ends_with(|c: char| c.is_whitespace() || "([{\"'<".contains(c));
+    let mut out: Vec<Span> = vec![];
+    let (mut bold, mut italic, mut strike) = (false, false, false);
+    let mut i = 0;
+    while i < s.len() {
+        let at = |p: &str| s[i..].starts_with(p);
+        let base = Fmt { bold, italic, strike, ..Default::default() };
+        let mark = Fmt { marker: true, ..base };
+        if (at("https://") || at("http://")) && word_start(i) {
+            let end = s[i..].find(char::is_whitespace).map_or(s.len(), |n| i + n);
+            let url_end = i + s[i..end].trim_end_matches(['.', ',', ')', ';', ':', '!', '?', '\'', '"', '>']).len();
+            push(&mut out, i..url_end, Fmt { link: true, ..base }, Some(s[i..url_end].to_string()));
+            i = url_end;
+            continue;
+        }
+        if at("`")
+            && let Some(n) = s[i + 1..].find('`')
+            && n > 0
+        {
+            let j = i + 1 + n;
+            push(&mut out, i..i + 1, mark, None);
+            push(&mut out, i + 1..j, Fmt { code: true, ..base }, None);
+            push(&mut out, j..j + 1, mark, None);
+            i = j + 1;
+            continue;
+        }
+        if at("**") && (bold || opens(i + 2, "**")) {
+            push(&mut out, i..i + 2, mark, None);
+            bold = !bold;
+            i += 2;
+            continue;
+        }
+        if at("~~") && (strike || opens(i + 2, "~~")) {
+            push(&mut out, i..i + 2, mark, None);
+            strike = !strike;
+            i += 2;
+            continue;
+        }
+        if at("*") && !at("**") && (italic || opens(i + 1, "*")) {
+            push(&mut out, i..i + 1, mark, None);
+            italic = !italic;
+            i += 1;
+            continue;
+        }
+        if at("[")
+            && let Some(close) = s[i..].find("](")
+            && close > 1
+        {
+            let t_end = i + close;
+            if let Some(p) = s[t_end + 2..].find(')') {
+                let url = &s[t_end + 2..t_end + 2 + p];
+                if (url.starts_with("http://") || url.starts_with("https://")) && !url.contains(char::is_whitespace) {
+                    push(&mut out, i..i + 1, mark, None);
+                    push(&mut out, i + 1..t_end, Fmt { link: true, ..base }, Some(url.to_string()));
+                    push(&mut out, t_end..t_end + 3 + p, mark, None);
+                    i = t_end + 3 + p;
+                    continue;
+                }
+            }
+        }
+        let n = s[i..].chars().next().map_or(1, char::len_utf8);
+        push(&mut out, i..i + n, base, None);
+        i += n;
+    }
+    out
+}
+
+/// The line's text without the marks.
+pub fn strip(s: &str) -> String {
+    spans(s).into_iter().filter(|x| !x.fmt.marker).map(|x| &s[x.range]).collect()
+}
+
+/// Notes as plain text (list previews, the reminder pop-up): marks gone, bullets as •,
+/// checklists as ☐ / ☑, pictures and rules left out.
+pub fn plain(text: &str) -> String {
+    let mut out: Vec<String> = vec![];
+    for l in text.lines() {
+        let p = line(l);
+        let pad = "  ".repeat(p.indent);
+        let body = strip(p.body);
+        match p.kind {
+            Kind::Picture(_) | Kind::Rule => continue,
+            Kind::Blank => out.push(String::new()),
+            Kind::Bullet => out.push(format!("{pad}• {body}")),
+            Kind::Number(n, m) => out.push(format!("{pad}{n}{m} {body}")),
+            Kind::Check(d) => out.push(format!("{pad}{} {body}", if d { "☑" } else { "☐" })),
+            _ => out.push(format!("{pad}{body}")),
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+// ---------------------------------------------------------------- editing
+
+fn byte_at(s: &str, ch: usize) -> usize {
+    s.char_indices().nth(ch).map_or(s.len(), |(b, _)| b)
+}
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Bold (`**`), italic (`*`) or struck (`~~`) on the selection (character positions), or off
+/// when it already is. With nothing selected it takes the word at the cursor, or leaves the
+/// cursor between a fresh pair. Returns the new text and selection.
+pub fn toggle_wrap(text: &str, a: usize, b: usize, m: &str) -> (String, usize, usize) {
+    let (a, b) = (a.min(b), a.max(b));
+    let (mut ba, mut bb) = (byte_at(text, a), byte_at(text, b));
+    let ml = m.len();
+    if ba == bb {
+        // the word round the cursor
+        let is_word = |c: char| c.is_alphanumeric() || c == '\'' || c == '-';
+        ba = text[..ba].rfind(|c: char| !is_word(c)).map_or(0, |k| k + text[k..].chars().next().map_or(1, char::len_utf8));
+        bb += text[bb..].find(|c: char| !is_word(c)).unwrap_or(text.len() - bb);
+        if ba == bb {
+            let t = format!("{}{m}{m}{}", &text[..ba], &text[ba..]);
+            let c = chars(&text[..ba]) + ml;
+            return (t, c, c);
+        }
+    }
+    // keep spaces at the ends outside the marks
+    let sel = &text[ba..bb];
+    ba += sel.len() - sel.trim_start().len();
+    bb -= sel.trim_start().len() - sel.trim().len();
+    if ba >= bb {
+        return (text.to_string(), a, b);
+    }
+    let sel = &text[ba..bb];
+    let solo = |t: &str| m != "*" || !t.ends_with("**");
+    // already marked: just outside the selection, or the selection's own ends
+    if ba >= ml && text[..ba].ends_with(m) && text[bb..].starts_with(m) && solo(&text[..ba]) {
+        let t = format!("{}{}{}", &text[..ba - ml], sel, &text[bb + ml..]);
+        let ca = chars(&text[..ba - ml]);
+        return (t, ca, ca + chars(sel));
+    }
+    if sel.len() > 2 * ml && sel.starts_with(m) && sel.ends_with(m) && (m != "*" || !sel.starts_with("**")) {
+        let inner = &sel[ml..sel.len() - ml];
+        let t = format!("{}{}{}", &text[..ba], inner, &text[bb..]);
+        let ca = chars(&text[..ba]);
+        return (t, ca, ca + chars(inner));
+    }
+    let t = format!("{}{m}{sel}{m}{}", &text[..ba], &text[bb..]);
+    let ca = chars(&text[..ba]) + ml;
+    (t, ca, ca + chars(sel))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LineStyle {
+    /// None → # → ## → ### → none
+    Heading,
+    Bullet,
+    Number,
+    Check,
+    Quote,
+}
+
+/// Turn a line style on (or off, when the first line already has it) for every line the
+/// selection touches. Returns the new text and selection.
+pub fn toggle_lines(text: &str, a: usize, b: usize, style: LineStyle) -> (String, usize, usize) {
+    let (a, b) = (a.min(b), a.max(b));
+    let (ba, bb) = (byte_at(text, a), byte_at(text, b));
+    let start = text[..ba].rfind('\n').map_or(0, |k| k + 1);
+    let end = text[bb..].find('\n').map_or(text.len(), |k| bb + k);
+    let block = &text[start..end];
+    let lines: Vec<&str> = block.split('\n').collect();
+    let first = line(lines[0]);
+    let off = match style {
+        LineStyle::Heading => first.kind == Kind::Heading(3),
+        LineStyle::Bullet => first.kind == Kind::Bullet,
+        LineStyle::Number => matches!(first.kind, Kind::Number(..)),
+        LineStyle::Check => matches!(first.kind, Kind::Check(_)),
+        LineStyle::Quote => first.kind == Kind::Quote,
+    };
+    let mut n = 0;
+    let mut first_shift: isize = 0;
+    let new: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, l)| {
+            let p = line(l);
+            let pad = "  ".repeat(p.indent);
+            // pictures and rules have no text to style
+            if matches!(p.kind, Kind::Picture(_) | Kind::Rule) {
+                return l.to_string();
+            }
+            let body = if p.kind == Kind::Blank { "" } else { p.body };
+            let prefix = if off {
+                if style == LineStyle::Heading { String::new() } else { pad.clone() }
+            } else {
+                match style {
+                    LineStyle::Heading => match first.kind {
+                        Kind::Heading(1) => "## ".into(),
+                        Kind::Heading(2) => "### ".into(),
+                        _ => "# ".into(),
+                    },
+                    LineStyle::Bullet => format!("{pad}- "),
+                    LineStyle::Number => {
+                        n += 1;
+                        format!("{pad}{n}. ")
+                    }
+                    LineStyle::Check => format!("{pad}- [ ] "),
+                    LineStyle::Quote => "> ".into(),
+                }
+            };
+            if k == 0 {
+                first_shift = chars(&prefix) as isize - chars(p.prefix) as isize;
+                if p.kind == Kind::Blank {
+                    first_shift = chars(&prefix) as isize - chars(l) as isize;
+                }
+            }
+            format!("{prefix}{body}")
+        })
+        .collect();
+    let joined = new.join("\n");
+    let t = format!("{}{}{}", &text[..start], joined, &text[end..]);
+    let s0 = chars(&text[..start]);
+    if lines.len() == 1 {
+        // one line: the cursor stays on the same letter
+        let old_prefix = chars(first.prefix);
+        let pos = |c: usize| {
+            let into = c as isize - s0 as isize;
+            let into = if into < old_prefix as isize { old_prefix as isize } else { into };
+            (s0 as isize + into + first_shift).max(s0 as isize) as usize
+        };
+        return (t, pos(a), pos(b));
+    }
+    (t, s0, s0 + chars(&joined))
+}
+
+/// After Enter inside a list: carry the list on to the new line, or end the list when the item
+/// was left empty. `c` is the cursor (character position) just after the new line.
+pub fn continue_list(text: &str, c: usize) -> Option<(String, usize)> {
+    let bc = byte_at(text, c);
+    if bc == 0 || !text[..bc].ends_with('\n') {
+        return None;
+    }
+    let prev_start = text[..bc - 1].rfind('\n').map_or(0, |k| k + 1);
+    let prev = &text[prev_start..bc - 1];
+    let p = line(prev);
+    let pad = "  ".repeat(p.indent);
+    let next = match p.kind {
+        Kind::Bullet => format!("{pad}{} ", p.prefix.trim_start().chars().next().unwrap_or('-')),
+        Kind::Check(_) => format!("{pad}- [ ] "),
+        Kind::Number(n, m) => format!("{pad}{}{m} ", n + 1),
+        Kind::Quote => "> ".into(),
+        _ => return None,
+    };
+    if p.body.trim().is_empty() {
+        // an empty item: the list ends here, the line goes back to plain
+        let t = format!("{}{}", &text[..prev_start], &text[bc..]);
+        return Some((t, chars(&text[..prev_start])));
+    }
+    let t = format!("{}{}{}", &text[..bc], next, &text[bc..]);
+    Some((t, c + chars(&next)))
+}
+
+/// Put a picture on a line of its own at the cursor. Returns the new text and cursor.
+pub fn insert_picture(text: &str, c: usize, name: &str) -> (String, usize) {
+    let bc = byte_at(text, c);
+    let before = &text[..bc];
+    let after = &text[bc..];
+    let lead = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+    let trail = if after.starts_with('\n') { "" } else { "\n" };
+    let ins = format!("{lead}{}{trail}", picture_line(name));
+    let t = format!("{before}{ins}{after}");
+    (t, c + chars(&ins))
+}
+
+/// Tick or untick the checklist item on line `n`.
+pub fn toggle_check(text: &str, n: usize) -> String {
+    let mut out: Vec<String> = vec![];
+    for (k, l) in text.split('\n').enumerate() {
+        if k == n
+            && let Kind::Check(done) = line(l).kind
+        {
+            let (from, to) = if done { ("[x]", "[ ]") } else { ("[ ]", "[x]") };
+            let from = if done && !l.contains(from) { "[X]" } else { from };
+            out.push(l.replacen(from, to, 1));
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines() {
+        assert_eq!(line("# Title").kind, Kind::Heading(1));
+        assert_eq!(line("### Small").body, "Small");
+        assert_eq!(line("- milk").kind, Kind::Bullet);
+        assert_eq!(line("  - nested").indent, 1);
+        assert_eq!(line("- [ ] buy").kind, Kind::Check(false));
+        assert_eq!(line("- [x] bought").body, "bought");
+        assert_eq!(line("12. twelfth").kind, Kind::Number(12, '.'));
+        assert_eq!(line("> said").kind, Kind::Quote);
+        assert_eq!(line("---").kind, Kind::Rule);
+        assert_eq!(line("plain words").kind, Kind::Text);
+        assert_eq!(line("#hashtag").kind, Kind::Text);
+        assert_eq!(line("2026 was good").kind, Kind::Text);
+        assert_eq!(line("![picture](img:0123456789abcdef01.png)").kind, Kind::Picture("0123456789abcdef01.png".into()));
+        assert_eq!(line("![picture](img:../../evil.png)").kind, Kind::Text);
+    }
+
+    #[test]
+    fn inline_styles() {
+        let s = "a **bold** and *it* ~~gone~~ `x` https://e.com/a.";
+        let v: Vec<(String, Fmt)> = spans(s).into_iter().map(|x| (s[x.range].to_string(), x.fmt)).collect();
+        assert!(v.iter().any(|(t, f)| t == "bold" && f.bold && !f.marker));
+        assert!(v.iter().any(|(t, f)| t == "it" && f.italic));
+        assert!(v.iter().any(|(t, f)| t == "gone" && f.strike));
+        assert!(v.iter().any(|(t, f)| t == "x" && f.code));
+        assert!(v.iter().any(|(t, f)| t == "https://e.com/a" && f.link));
+        // every byte is covered
+        assert_eq!(spans(s).iter().map(|x| x.range.len()).sum::<usize>(), s.len());
+        assert_eq!(strip(s), "a bold and it gone x https://e.com/a.");
+        // lone marks stay as they are
+        assert_eq!(strip("5 * 3 = 15 and 2*x"), "5 * 3 = 15 and 2*x");
+        assert_eq!(strip("[Docs](https://d.com) here"), "Docs here");
+        assert_eq!(strip("snake_case_name stays"), "snake_case_name stays");
+    }
+
+    #[test]
+    fn plain_previews() {
+        let n = "# Plan\n- **one**\n- [x] done\n![picture](img:0123456789abcdef01.png)\nend";
+        assert_eq!(plain(n), "Plan\n• one\n☑ done\nend");
+    }
+
+    #[test]
+    fn bold_toggles() {
+        // a selection
+        assert_eq!(toggle_wrap("make this bold", 5, 9, "**"), ("make **this** bold".into(), 7, 11));
+        // and back
+        assert_eq!(toggle_wrap("make **this** bold", 7, 11, "**"), ("make this bold".into(), 5, 9));
+        // the word at the cursor
+        assert_eq!(toggle_wrap("make this bold", 6, 6, "**").0, "make **this** bold");
+        // nothing there: a pair with the cursor inside
+        assert_eq!(toggle_wrap("a  b", 2, 2, "*"), ("a ** b".into(), 3, 3));
+        // trailing space kept outside
+        assert_eq!(toggle_wrap("word next", 0, 5, "*").0, "*word* next");
+        // italic doesn't eat bold
+        assert_eq!(toggle_wrap("**x**", 2, 3, "*").0, "***x***");
+    }
+
+    #[test]
+    fn line_styles() {
+        assert_eq!(toggle_lines("milk\neggs", 0, 9, LineStyle::Bullet).0, "- milk\n- eggs");
+        assert_eq!(toggle_lines("- milk\n- eggs", 0, 3, LineStyle::Bullet).0, "milk\n- eggs");
+        assert_eq!(toggle_lines("a\nb\nc", 0, 5, LineStyle::Number).0, "1. a\n2. b\n3. c");
+        assert_eq!(toggle_lines("Title", 2, 2, LineStyle::Heading), ("# Title".into(), 4, 4));
+        assert_eq!(toggle_lines("# Title", 4, 4, LineStyle::Heading).0, "## Title");
+        assert_eq!(toggle_lines("### Title", 4, 4, LineStyle::Heading).0, "Title");
+        assert_eq!(toggle_lines("- milk", 3, 3, LineStyle::Check).0, "- [ ] milk");
+        assert_eq!(toggle_lines("x\n\ny", 2, 2, LineStyle::Bullet), ("x\n- \ny".into(), 4, 4));
+    }
+
+    #[test]
+    fn lists_carry_on() {
+        assert_eq!(continue_list("- milk\n", 7), Some(("- milk\n- ".into(), 9)));
+        assert_eq!(continue_list("3. c\n", 5), Some(("3. c\n4. ".into(), 8)));
+        assert_eq!(continue_list("- [x] a\n", 8), Some(("- [x] a\n- [ ] ".into(), 14)));
+        // an empty item ends the list
+        assert_eq!(continue_list("- a\n- \n", 7), Some(("- a\n".into(), 4)));
+        assert_eq!(continue_list("plain\n", 6), None);
+    }
+
+    #[test]
+    fn pictures_in_text() {
+        let (t, c) = insert_picture("ab", 1, "0123456789abcdef01.png");
+        assert_eq!(t, "a\n![picture](img:0123456789abcdef01.png)\nb");
+        assert_eq!(c, 41);
+        assert_eq!(pictures(&t), vec!["0123456789abcdef01.png".to_string()]);
+        assert_eq!(toggle_check("- [ ] a\n- [x] b", 1), "- [ ] a\n- [ ] b");
+        assert_eq!(toggle_check("- [ ] a", 0), "- [x] a");
+    }
+}

@@ -50,6 +50,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use axum::body::Bytes;
 use base64::Engine;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -132,6 +133,7 @@ async fn main() {
         .route("/api/parse", post(parse_route))
         .route("/api/next", post(next_route))
         .route("/api/labels", post(labels_route))
+        .route("/api/files/{name}", get(file_get).put(file_put))
         .layer(DefaultBodyLimit::max(20 * 1024 * 1024))
         .with_state(app);
     let port = env("STICKY_PORT", "8096");
@@ -165,6 +167,62 @@ async fn android_file(State(app): State<Shared>, axum::extract::Path(file): axum
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+// ---------------------------------------------------------------- pictures in notes
+
+/// A picture's name: the start of its SHA-256 (hex) and its type, so the same picture is the
+/// same file everywhere and an upload can't overwrite a different one.
+fn file_name_ok(name: &str) -> bool {
+    let Some((stem, ext)) = name.split_once('.') else { return false };
+    (16..=64).contains(&stem.len()) && stem.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) && ["png", "jpg", "gif", "webp"].contains(&ext)
+}
+
+fn file_path(app: &App, email: &str, name: &str) -> String {
+    format!("{}/files/{}/{name}", app.data, &hash(email)[..16])
+}
+
+/// A picture from a note, for this account only.
+async fn file_get(State(app): State<Shared>, headers: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Result<Response, Fail> {
+    let (email, _) = who(&app, &headers)?;
+    if !file_name_ok(&name) {
+        return Err(bad("bad file name"));
+    }
+    let kind = match name.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    };
+    match tokio::fs::read(file_path(&app, &email, &name)).await {
+        Ok(bytes) => Ok(([("content-type", kind), ("cache-control", "private, max-age=31536000, immutable")], bytes).into_response()),
+        Err(_) => Err(Fail(StatusCode::NOT_FOUND, "no such picture".into())),
+    }
+}
+
+/// Store a picture from a note. Its name has to match its contents.
+async fn file_put(State(app): State<Shared>, headers: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>, body: Bytes) -> Result<Json<Value>, Fail> {
+    let (email, device) = who(&app, &headers)?;
+    if !file_name_ok(&name) {
+        return Err(bad("bad file name"));
+    }
+    if body.is_empty() {
+        return Err(bad("empty picture"));
+    }
+    let stem = name.split('.').next().unwrap_or("");
+    if !hex::encode(Sha256::digest(&body)).starts_with(stem) {
+        return Err(bad("the name doesn't match the picture"));
+    }
+    let path = file_path(&app, &email, &name);
+    if tokio::fs::metadata(&path).await.is_err() {
+        let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+        tokio::fs::create_dir_all(&dir).await.map_err(oops)?;
+        let tmp = format!("{path}.tmp");
+        tokio::fs::write(&tmp, &body).await.map_err(oops)?;
+        tokio::fs::rename(&tmp, &path).await.map_err(oops)?;
+        info!("picture {name} ({} KB) from {email} ({device})", body.len() / 1024);
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------------------------------------------------------------- errors

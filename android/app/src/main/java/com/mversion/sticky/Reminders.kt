@@ -69,7 +69,7 @@ object Reminders {
             context, id.toInt(), Intent(context, MainActivity::class.java).putExtra("edit", id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val sub = listOfNotNull(item.due?.let { Actions.describe(it, item.allDay) }, item.notes.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        val sub = listOfNotNull(item.due?.let { Actions.describe(it, item.allDay) }, Md.plain(item.notes).lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }).joinToString(" · ")
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_note)
             .setColor(0xFFFFC83D.toInt())

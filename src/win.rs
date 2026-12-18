@@ -537,3 +537,29 @@ pub fn open_url(url: &str) -> Result<(), String> {
         Err(e) => Err(format!("Windows couldn't open your browser (code {r}, then {e})")),
     }
 }
+
+/// The Windows "Open" box for pictures (several at once). Empty when cancelled.
+pub fn pick_pictures(owner: Option<HWND>) -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let filter: Vec<u16> = "Pictures\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp;*.tif;*.tiff;*.heic\0All files\0*.*\0\0".encode_utf16().collect();
+    let title = wide("Add a picture to the notes");
+    let mut buf = vec![0u16; 32 * 1024];
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner.unwrap_or(std::ptr::null_mut());
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR;
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return vec![];
+    }
+    // one file: its full path; several: the folder, then each name, each ending in a 0
+    let parts: Vec<String> = buf.split(|&c| c == 0).take_while(|p| !p.is_empty()).map(String::from_utf16_lossy).collect();
+    match parts.as_slice() {
+        [] => vec![],
+        [one] => vec![std::path::PathBuf::from(one)],
+        [dir, names @ ..] => names.iter().map(|n| std::path::Path::new(dir).join(n)).collect(),
+    }
+}

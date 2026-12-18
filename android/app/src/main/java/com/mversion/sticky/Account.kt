@@ -43,6 +43,10 @@ object Account {
     var detail: String
         get() = p.getString("detail", "") ?: ""
         set(v) = p.edit().putString("detail", v).apply()
+    /** Note pictures the server has (sent from here or fetched from it) */
+    var pictures: Set<String>
+        get() = p.getStringSet("pictures", emptySet())?.toSet() ?: emptySet()
+        set(v) = p.edit().putStringSet("pictures", v).apply()
     var syncedAt: Long
         get() = p.getLong("synced_at", 0)
         set(v) = p.edit().putLong("synced_at", v).apply()
@@ -59,7 +63,7 @@ object Account {
         }
 
     fun signOut() {
-        p.edit().remove("token").remove("email").putLong("seq", 0).putString("folders_seen", "{}").putLong("synced_at", 0)
+        p.edit().remove("token").remove("email").putLong("seq", 0).putString("folders_seen", "{}").putLong("synced_at", 0).remove("pictures")
             .putString("state", "off").putString("detail", "Signed out").apply()
     }
 

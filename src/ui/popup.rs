@@ -363,9 +363,9 @@ impl eframe::App for Popup {
                     close = true; // all steps done: the item is done
                 }
             }
-            if !self.notes.trim().is_empty() {
+            if !crate::md::plain(&self.notes).is_empty() {
                 ui.add_space(4.0);
-                let n: String = self.notes.trim().chars().take(600).collect();
+                let n: String = crate::md::plain(&self.notes).chars().take(600).collect();
                 ui.add(egui::Label::new(RichText::new(n).size(13.0 * self.settings.font_scale).color(pal.dim)).wrap());
             }
             let links = crate::parse::links(&format!("{} {} {}", self.text, self.detail, self.notes));

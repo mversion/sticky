@@ -39,6 +39,9 @@ struct Editor {
     priority: Priority,
     repeat: Option<Repeat>,
     kind: Kind,
+    /// The notes box is open for typing (otherwise the notes show formatted)
+    notes_edit: bool,
+    focus_notes: bool,
 }
 
 pub struct MainApp {
@@ -74,6 +77,8 @@ pub struct MainApp {
     shown: Vec<u64>,
     shown_prev: Vec<u64>,
     pick_view: Option<View>,
+    /// Pictures in notes, decoded
+    pics: super::rich::Pics,
     ctx: egui::Context,
 }
 
@@ -150,6 +155,7 @@ pub fn run(mode: &str) {
                 shown: vec![],
                 shown_prev: vec![],
                 pick_view: None,
+                pics: Default::default(),
                 ctx: cc.egui_ctx.clone(),
             };
             // for screenshots: open an item's editor straight away
@@ -315,6 +321,8 @@ impl MainApp {
                         priority: i.priority,
                         repeat: i.repeat,
                         kind: i.kind,
+                        notes_edit: false,
+                        focus_notes: false,
                     });
                 }
             }
@@ -364,6 +372,7 @@ impl MainApp {
         let mut move_to: Option<String> = None;
         let mut done = false;
         let mut clear = false;
+        let mut all = false;
         egui::Frame::new().fill(pal.accent.gamma_multiply(0.12)).stroke(Stroke::new(1.0, pal.accent.gamma_multiply(0.5))).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let n = self.picked.len();
@@ -389,6 +398,9 @@ impl MainApp {
                     if ui.button("Clear").on_hover_text("Esc").clicked() {
                         clear = true;
                     }
+                    if self.shown_prev.iter().any(|id| !self.picked.contains(id)) && ui.button("Select all").on_hover_text("Ctrl+A").clicked() {
+                        all = true;
+                    }
                 });
             });
         });
@@ -409,7 +421,21 @@ impl MainApp {
         } else if clear {
             self.picked.clear();
             self.anchor = None;
+        } else if all {
+            self.select_all();
         }
+    }
+
+    /// Ctrl+A: every item in the list on screen.
+    fn select_all(&mut self) {
+        let mut ids: Vec<u64> = vec![];
+        for &id in &self.shown_prev {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        self.picked = ids;
+        self.anchor = self.picked.first().copied();
     }
 
     /// Add, rename, move or delete a folder from the sidebar. Folders are `settings.categories`;
@@ -679,6 +705,8 @@ impl MainApp {
         let mut del = None;
         let s = self.settings.clone();
         let mut steps_changed = false;
+        let hwnd = self.hwnd;
+        let pics = &mut self.pics;
         let Some(e) = self.editor.as_mut() else { return };
         egui::Frame::new()
             .fill(pal.card)
@@ -694,13 +722,7 @@ impl MainApp {
                     save = true;
                 }
                 ui.add_space(4.0);
-                let rows = if e.notes.is_empty() { 3 } else { 5 };
-                ui.add(
-                    egui::TextEdit::multiline(&mut e.notes)
-                        .hint_text("Notes: details, links, anything (Enter for a new line)")
-                        .desired_rows(rows)
-                        .desired_width(f32::INFINITY),
-                );
+                notes_box(ui, e, &pal, s.font_scale, pics, hwnd);
                 let links = crate::parse::links(&format!("{} {}", e.text, e.notes));
                 if !links.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -1505,14 +1527,23 @@ impl eframe::App for MainApp {
             win::force_foreground(h);
         }
         // keys
-        let (esc, ctrl_o, ctrl_comma, ctrl_f) = ctx.input(|i| {
+        let (esc, ctrl_o, ctrl_comma, ctrl_f, ctrl_a) = ctx.input(|i| {
             (
                 i.key_pressed(Key::Escape),
                 i.modifiers.command && i.key_pressed(Key::O),
                 i.modifiers.command && i.key_pressed(Key::Comma),
                 i.modifiers.command && i.key_pressed(Key::F),
+                i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::A),
             )
         });
+        // Ctrl+A picks every item in the list, unless you're typing (the empty add box doesn't count)
+        if ctrl_a && self.mode == Mode::Full && !matches!(self.view, View::Settings | View::Log) && !self.shown_prev.is_empty() {
+            let main = egui::Id::unique("main-input");
+            let typing = ctx.memory(|m| m.focused()).is_some_and(|f| f != main || !self.input.is_empty());
+            if !typing {
+                self.select_all();
+            }
+        }
         if ctrl_o && self.mode == Mode::Capture {
             self.switch(Mode::Full);
         }
@@ -1684,4 +1715,174 @@ fn repeat_editor(ui: &mut egui::Ui, pal: &Pal, rep: &mut Option<Repeat>) {
     let r = Repeat::Every { n, unit, days, window };
     *rep = Some(r);
     ui.label(RichText::new(format!("Repeats {}", r.label())).color(pal.faint).size(12.0));
+}
+
+/// The open item's notes: formatted, and a styled Markdown box with a toolbar while typing.
+/// Pictures come in by pasting (Ctrl+V), dropping files on the window or the picture button.
+fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mut super::rich::Pics, hwnd: Option<HWND>) {
+    use super::rich::{self, Tool, ViewAct};
+    use crate::md;
+    use egui::text::{CCursor, CCursorRange};
+    let id = egui::Id::unique(("editor-notes", e.id));
+    let ctx = ui.ctx().clone();
+    let base = 14.5 * scale.clamp(0.7, 1.6);
+    let cursor = |ctx: &egui::Context, len: usize| -> (usize, usize) {
+        egui::text_edit::TextEditState::load(ctx, id)
+            .and_then(|st| st.cursor.char_range())
+            .map(|r| (r.secondary.index.0.min(len), r.primary.index.0.min(len)))
+            .unwrap_or((len, len))
+    };
+    let set_cursor = |ctx: &egui::Context, a: usize, b: usize| {
+        let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+        st.store(ctx, id);
+    };
+    let mut new_pics: Vec<String> = vec![];
+
+    let editing = e.notes_edit || e.notes.trim().is_empty();
+    let mut tool = None;
+    if editing {
+        tool = rich::toolbar(ui, pal);
+        let rows = if e.notes.is_empty() { 3 } else { 5 };
+        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+            let mut job = rich::edit_job(buf.as_str(), pal, base);
+            job.wrap.max_width = wrap;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let out = egui::TextEdit::multiline(&mut e.notes)
+            .id(id)
+            .hint_text("Notes: details, links, anything. # heading, **bold**, - bullets; paste pictures with Ctrl+V")
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY)
+            .layouter(&mut layouter)
+            .show(ui);
+        let r = out.response;
+        if e.focus_notes {
+            r.request_focus();
+            e.focus_notes = false;
+        }
+        if r.has_focus() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
+                tool = Some(Tool::Wrap("**"));
+            }
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::I)) {
+                tool = Some(Tool::Wrap("*"));
+            }
+            // Enter in a list carries the list on (or ends it on an empty item)
+            if r.changed()
+                && ui.input(|i| i.key_pressed(Key::Enter))
+                && let Some(cr) = out.cursor_range
+                && let Some((t, c)) = md::continue_list(&e.notes, cr.primary.index.0)
+            {
+                e.notes = t;
+                set_cursor(&ctx, c, c);
+            }
+        }
+        // pictures in the notes, small, so it's clear they're there while typing
+        let names = md::pictures(&e.notes);
+        if !names.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for n in &names {
+                    if let Some(t) = pics.get(&ctx, n) {
+                        let sz = t.size_vec2();
+                        let s = sz * (48.0 / sz.y.max(1.0));
+                        ui.add(egui::Image::new((t.id(), s.min(Vec2::new(160.0, 48.0)))).corner_radius(4)).on_hover_text("Shows in place when you click away from the notes");
+                    }
+                }
+            });
+        }
+        if r.lost_focus() && tool.is_none() && !e.notes.trim().is_empty() {
+            e.notes_edit = false;
+        }
+    } else {
+        let frame = egui::Frame::new().fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6));
+        let act = frame
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                rich::view(ui, &e.notes, pal, base, pics)
+            })
+            .inner;
+        match act {
+            Some(ViewAct::Edit) => {
+                e.notes_edit = true;
+                e.focus_notes = true;
+            }
+            Some(ViewAct::Toggle(n)) => {
+                e.notes = md::toggle_check(&e.notes, n);
+                // a tick counts straight away, like ticking a step
+                let (iid, notes) = (e.id, e.notes.trim_end().to_string());
+                store::update(|d| {
+                    if let Some(i) = d.get_mut(iid) {
+                        i.notes = notes;
+                    }
+                });
+            }
+            Some(ViewAct::Open(name)) => {
+                let _ = win::open_url(&crate::picture::note_path(&name).to_string_lossy());
+            }
+            None => {}
+        }
+    }
+
+    // ---- pictures in: pasted, dropped on the window, or chosen
+    let pasted: Vec<std::sync::Arc<egui::ColorImage>> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|ev| match ev {
+                egui::Event::PasteImage(img) => Some(img.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    for img in pasted {
+        let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        if let Some(n) = crate::picture::save_note_pixels(img.size[0] as u32, img.size[1] as u32, rgba) {
+            new_pics.push(n);
+        }
+    }
+    let dropped: Vec<std::path::PathBuf> = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+    for p in dropped {
+        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic"].contains(&ext.as_str())
+            && let Some(n) = crate::picture::save_note_file(&p)
+        {
+            new_pics.push(n);
+        }
+    }
+    match tool {
+        Some(Tool::Picture) => {
+            for p in win::pick_pictures(hwnd) {
+                if let Some(n) = crate::picture::save_note_file(&p) {
+                    new_pics.push(n);
+                }
+            }
+        }
+        Some(Tool::Wrap(m)) => {
+            let (a, b) = cursor(&ctx, e.notes.chars().count());
+            let (t, na, nb) = md::toggle_wrap(&e.notes, a, b, m);
+            e.notes = t;
+            set_cursor(&ctx, na, nb);
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        Some(Tool::Line(st)) => {
+            let (a, b) = cursor(&ctx, e.notes.chars().count());
+            let (t, na, nb) = md::toggle_lines(&e.notes, a, b, st);
+            e.notes = t;
+            set_cursor(&ctx, na, nb);
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        None => {}
+    }
+    if !new_pics.is_empty() {
+        let len = e.notes.chars().count();
+        let (_, mut c) = if editing { cursor(&ctx, len) } else { (len, len) };
+        for n in &new_pics {
+            let (t, nc) = md::insert_picture(&e.notes, c, n);
+            e.notes = t;
+            c = nc;
+        }
+        set_cursor(&ctx, c, c);
+        // show it in place straight away
+        e.notes_edit = false;
+    }
 }

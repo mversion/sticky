@@ -22,6 +22,7 @@ mod daemon;
 mod ha;
 mod icon;
 mod kite;
+mod md;
 mod net;
 mod parse;
 mod picture;

@@ -470,7 +470,7 @@ fun Chip(label: String) {
 fun EditSheet(item: Item, folders: List<Folder>, onClose: () -> Unit) {
     val id = item.id
     var text by remember(id) { mutableStateOf(item.text) }
-    var notes by remember(id) { mutableStateOf(item.notes) }
+    var notes by remember(id) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(item.notes)) }
     var folder by remember(id) { mutableStateOf(item.category) }
     var due by remember(id) { mutableStateOf(item.due) }
     var remind by remember(id) { mutableStateOf(item.remind) }
@@ -485,7 +485,7 @@ fun EditSheet(item: Item, folders: List<Folder>, onClose: () -> Unit) {
     fun save() {
         Actions.edit(id) {
             it.text = text.trim().ifEmpty { item.text }
-            it.notes = notes
+            it.notes = notes.text.trimEnd()
             it.category = folder
             if (it.due != due) {
                 it.due = due
@@ -533,7 +533,7 @@ fun EditSheet(item: Item, folders: List<Folder>, onClose: () -> Unit) {
                     FilterChip(priority == p, { priority = p }, { Text(l) })
                 }
             }
-            OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth().heightIn(min = 100.dp), label = { Text("Notes") })
+            NotesEditor(notes) { notes = it }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Pin to the top", Modifier.weight(1f))
                 Switch(pinned, { pinned = it })

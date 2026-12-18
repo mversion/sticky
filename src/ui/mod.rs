@@ -3,6 +3,7 @@
 pub mod main_window;
 pub mod note;
 pub mod popup;
+pub mod rich;
 pub mod settings_view;
 pub mod setup;
 pub mod toast;
@@ -437,8 +438,12 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
                 ui.allocate_ui_with_layout(Vec2::new(w.max(60.0), 0.0), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
                     ui.add(egui::Label::new(t).wrap().selectable(false));
                 });
-                if let Some(first) = it.notes.lines().map(str::trim).find(|l| !l.is_empty()) {
-                    let more = it.notes.trim().lines().count() > 1;
+                let plain = crate::md::plain(&it.notes);
+                let pics = crate::md::pictures(&it.notes).len();
+                if let Some(first) = plain.lines().map(str::trim).find(|l| !l.is_empty()).or((pics > 0).then_some("")) {
+                    let more = plain.lines().count() > 1;
+                    let first = if pics > 0 { format!("{} {first}", if pics == 1 { "🖼".to_string() } else { format!("🖼{pics}") }) } else { first.to_string() };
+                    let first = first.trim();
                     let line: String = first.chars().take(140).collect();
                     let line = if more || first.chars().count() > 140 { format!("{line} …") } else { line };
                     ui.allocate_ui_with_layout(Vec2::new(w.max(60.0), 0.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {

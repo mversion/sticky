@@ -170,6 +170,7 @@ object Sync {
             else -> "Sent $sent, got $got"
         }
         Account.syncedAt = System.currentTimeMillis()
+        Pictures.sync(context)
         Reminders.schedule(context)
         Result.success(sent to got)
     }

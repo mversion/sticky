@@ -37,6 +37,8 @@ pub struct State {
     pub at: Option<DateTime<Local>>,
     /// The first sync after signing in went through
     pub first_done: bool,
+    /// Note pictures the server has (sent from here, or fetched from it)
+    pub pictures: std::collections::BTreeSet<String>,
 }
 
 fn path() -> PathBuf {
@@ -475,7 +477,70 @@ pub fn sync_once() -> Result<(usize, usize), String> {
     if sent > 0 || received > 0 {
         store::log("synced", 0, &format!("{sent} sent, {received} received"));
     }
+    pictures(&url, &token, &st);
     Ok((sent, received))
+}
+
+/// Pictures in notes travel on their own: each goes up once from the device it was added on,
+/// and comes down to any device whose notes use it but doesn't have it yet. A picture the
+/// server hasn't got (its device hasn't synced yet) is asked for again after a while.
+fn pictures(url: &Url, token: &str, st: &State) {
+    use std::sync::Mutex;
+    static TRIED: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    let data = store::load();
+    let mut names: Vec<String> = vec![];
+    for i in data.items.iter().filter(|i| i.syncs()) {
+        for n in crate::md::pictures(&i.notes) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    let mut have = st.pictures.clone();
+    let before = have.clone();
+    for n in &names {
+        let path = crate::picture::note_path(n);
+        if path.exists() {
+            if have.contains(n) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            match net::request(url, "PUT", &format!("/api/files/{n}"), Some(token), "application/octet-stream", &bytes) {
+                Ok((200, _)) => {
+                    have.insert(n.clone());
+                }
+                Ok((code, body)) => store::log("picture not sent", 0, &format!("{n}: {}", error_text(code, &body))),
+                Err(_) => return, // offline: next time
+            }
+            continue;
+        }
+        let recent = TRIED.lock().map(|t| t.iter().any(|(x, at)| x == n && at.elapsed() < Duration::from_secs(120))).unwrap_or(false);
+        if recent {
+            continue;
+        }
+        match net::request(url, "GET", &format!("/api/files/{n}"), Some(token), "", &[]) {
+            Ok((200, bytes)) if !bytes.is_empty() => {
+                let tmp = path.with_extension("part");
+                if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                    have.insert(n.clone());
+                }
+            }
+            Ok(_) => {
+                if let Ok(mut t) = TRIED.lock() {
+                    t.retain(|(x, at)| x != n && at.elapsed() < Duration::from_secs(600));
+                    t.push((n.clone(), Instant::now()));
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    if have != before {
+        modify(|s| {
+            if s.token == st.token {
+                s.pictures = have;
+            }
+        });
+    }
 }
 
 fn fail<T>(msg: String) -> Result<T, String> {
