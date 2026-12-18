@@ -563,3 +563,18 @@ pub fn pick_pictures(owner: Option<HWND>) -> Vec<std::path::PathBuf> {
         [dir, names @ ..] => names.iter().map(|n| std::path::Path::new(dir).join(n)).collect(),
     }
 }
+
+/// Give a window found by its title a dark (or light) title bar, to match Sticky's theme.
+/// Returns false while the window isn't there yet.
+pub fn theme_title_bar(title: &str, dark: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let t = wide(title);
+    let h = unsafe { FindWindowW(std::ptr::null(), t.as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    let on: i32 = dark as i32;
+    unsafe { DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &on as *const _ as _, 4) };
+    true
+}

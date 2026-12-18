@@ -44,6 +44,21 @@ struct Editor {
     focus_notes: bool,
 }
 
+/// The notes popped out into a window of their own: a copy that saves as you type.
+struct NotesPop {
+    id: u64,
+    title: String,
+    notes: String,
+    edit: bool,
+    focus: bool,
+    /// What's in the store, and when the notes last changed (saved a moment after)
+    saved: String,
+    seen: String,
+    changed: std::time::Instant,
+    /// The title bar has been given Sticky's theme
+    themed: bool,
+}
+
 pub struct MainApp {
     mode: Mode,
     view: View,
@@ -79,6 +94,7 @@ pub struct MainApp {
     pick_view: Option<View>,
     /// Pictures in notes, decoded
     pics: super::rich::Pics,
+    notes_pop: Option<NotesPop>,
     ctx: egui::Context,
 }
 
@@ -156,6 +172,7 @@ pub fn run(mode: &str) {
                 shown_prev: vec![],
                 pick_view: None,
                 pics: Default::default(),
+                notes_pop: None,
                 ctx: cc.egui_ctx.clone(),
             };
             // for screenshots: open an item's editor straight away
@@ -426,6 +443,100 @@ impl MainApp {
         }
     }
 
+    /// Save the pop-out's notes to the item (and the open editor) when they've changed.
+    fn save_notes_pop(&mut self) {
+        let Some(p) = self.notes_pop.as_mut() else { return };
+        if p.notes == p.saved {
+            return;
+        }
+        let (id, notes) = (p.id, p.notes.trim_end().to_string());
+        p.saved = p.notes.clone();
+        store::update(|d| {
+            if let Some(i) = d.get_mut(id) {
+                i.notes = notes.clone();
+            }
+        });
+        if let Some(e) = self.editor.as_mut()
+            && e.id == id
+        {
+            e.notes = notes;
+        }
+        self.reload();
+    }
+
+    fn close_notes_pop(&mut self) {
+        self.save_notes_pop();
+        if let Some(p) = self.notes_pop.take()
+            && let Some(e) = self.editor.as_mut()
+            && e.id == p.id
+        {
+            e.notes = p.notes.trim_end().to_string();
+            e.notes_edit = false;
+        }
+    }
+
+    /// The notes in a window of their own (Pop out in the details): bigger to type in, saved a
+    /// moment after each change and when the window closes.
+    fn notes_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.notes_pop.as_ref().map(|p| p.id) else { return };
+        if self.data.get(id).is_none() {
+            self.notes_pop = None; // the item was deleted
+            return;
+        }
+        let pal = self.pal;
+        let scale = self.settings.font_scale;
+        let hwnd = self.hwnd;
+        let pics = &mut self.pics;
+        let Some(p) = self.notes_pop.as_mut() else { return };
+        let short: String = p.title.chars().take(60).collect();
+        let title = format!("Notes · {short}");
+        let vb = egui::ViewportBuilder::default()
+            .with_title(&title)
+            .with_app_id("Sticky")
+            .with_icon(crate::icon::egui_icon())
+            .with_inner_size([760.0, 680.0])
+            .with_min_inner_size([360.0, 240.0]);
+        let mut close = false;
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("notes-pop", id)), vb, |ui, _| {
+            egui::Frame::new().fill(pal.panel).inner_margin(Margin::same(14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(ui.available_height());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&p.title).font(semi(16.0 * scale)).color(pal.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new("Done").color(pal.on_accent)).fill(pal.accent)).on_hover_text("Save and close this window").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                let h = ui.available_height();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    notes_box(ui, NotesRef { id: p.id, notes: &mut p.notes, edit: &mut p.edit, focus: &mut p.focus }, &pal, scale, pics, hwnd, Some(h));
+                });
+            });
+            if ui.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+        });
+        if !p.themed {
+            p.themed = win::theme_title_bar(&title, pal.dark);
+        }
+        if p.notes != p.seen {
+            p.seen = p.notes.clone();
+            p.changed = std::time::Instant::now();
+        }
+        let due = p.notes != p.saved && p.changed.elapsed() >= std::time::Duration::from_millis(800);
+        let waiting = p.notes != p.saved;
+        if close {
+            self.close_notes_pop();
+        } else if due {
+            self.save_notes_pop();
+        } else if waiting {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
     /// Ctrl+A: every item in the list on screen.
     fn select_all(&mut self) {
         let mut ids: Vec<u64> = vec![];
@@ -532,6 +643,12 @@ impl MainApp {
     }
 
     fn save_editor(&mut self) {
+        // notes being typed in the pop-out window count too
+        if let (Some(p), Some(e)) = (&self.notes_pop, &mut self.editor)
+            && p.id == e.id
+        {
+            e.notes = p.notes.clone();
+        }
         let Some(e) = self.editor.take() else { return };
         let s = &self.settings;
         let when = e.when.trim();
@@ -707,6 +824,9 @@ impl MainApp {
         let mut steps_changed = false;
         let hwnd = self.hwnd;
         let pics = &mut self.pics;
+        let pop_id = self.notes_pop.as_ref().map(|p| p.id);
+        let mut pop_out = false;
+        let mut bring_back = false;
         let Some(e) = self.editor.as_mut() else { return };
         egui::Frame::new()
             .fill(pal.card)
@@ -722,7 +842,32 @@ impl MainApp {
                     save = true;
                 }
                 ui.add_space(4.0);
-                notes_box(ui, e, &pal, s.font_scale, pics, hwnd);
+                let popped = pop_id == Some(e.id);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Notes").color(pal.faint).size(12.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !popped {
+                            let b = ui.add(egui::Button::new(RichText::new("Pop out").size(12.0).color(pal.dim)).frame(false)).on_hover_text("Edit the notes in a window of their own");
+                            ui.label(icon("\u{E8A7}", 11.0, pal.dim));
+                            if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                pop_out = true;
+                            }
+                        }
+                    });
+                });
+                if popped {
+                    egui::Frame::new().fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("The notes are open in their own window.").color(pal.dim));
+                            if ui.button("Bring back").clicked() {
+                                bring_back = true;
+                            }
+                        });
+                    });
+                } else {
+                    notes_box(ui, NotesRef { id: e.id, notes: &mut e.notes, edit: &mut e.notes_edit, focus: &mut e.focus_notes }, &pal, s.font_scale, pics, hwnd, None);
+                }
                 let links = crate::parse::links(&format!("{} {}", e.text, e.notes));
                 if !links.is_empty() {
                     ui.horizontal_wrapped(|ui| {
@@ -849,6 +994,23 @@ impl MainApp {
                     });
                 });
             });
+        if pop_out && let Some((id, title, notes)) = self.editor.as_ref().map(|e| (e.id, e.text.trim().to_string(), e.notes.clone())) {
+            self.close_notes_pop();
+            self.notes_pop = Some(NotesPop {
+                id,
+                title,
+                notes: notes.clone(),
+                edit: true,
+                focus: true,
+                saved: notes.clone(),
+                seen: notes,
+                changed: std::time::Instant::now(),
+                themed: false,
+            });
+        }
+        if bring_back {
+            self.close_notes_pop();
+        }
         if steps_changed && let Some(e) = &self.editor {
             let steps: Vec<store::Step> = e.steps.iter().filter(|x| !x.text.trim().is_empty()).cloned().collect();
             store::set_steps(e.id, steps, true);
@@ -1475,6 +1637,11 @@ fn empty(ui: &mut egui::Ui, pal: &Pal, t: &str) {
 }
 
 impl eframe::App for MainApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // notes typed in the pop-out just before closing
+        self.save_notes_pop();
+    }
+
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
         self.pal.bg.to_normalized_gamma_f32()
     }
@@ -1520,6 +1687,7 @@ impl eframe::App for MainApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
+        self.notes_window(&ctx);
         if self.frames == 2
             && std::env::var_os("STICKY_NO_FOCUS").is_none()
             && let Some(h) = self.hwnd
@@ -1717,9 +1885,18 @@ fn repeat_editor(ui: &mut egui::Ui, pal: &Pal, rep: &mut Option<Repeat>) {
     ui.label(RichText::new(format!("Repeats {}", r.label())).color(pal.faint).size(12.0));
 }
 
+/// The notes being shown: the item's id and its notes, open-for-typing and focus flags (from the
+/// details pane's editor or the pop-out window).
+struct NotesRef<'a> {
+    id: u64,
+    notes: &'a mut String,
+    edit: &'a mut bool,
+    focus: &'a mut bool,
+}
+
 /// The open item's notes: formatted, and a styled Markdown box with a toolbar while typing.
 /// Pictures come in by pasting (Ctrl+V), dropping files on the window or the picture button.
-fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mut super::rich::Pics, hwnd: Option<HWND>) {
+fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut super::rich::Pics, hwnd: Option<HWND>, fill: Option<f32>) {
     use super::rich::{self, Tool, ViewAct};
     use crate::md;
     use egui::text::{CCursor, CCursorRange};
@@ -1739,15 +1916,15 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
     };
     let mut new_pics: Vec<String> = vec![];
 
-    let editing = e.notes_edit || e.notes.trim().is_empty();
+    let editing = *e.edit || e.notes.trim().is_empty();
     let mut tool = None;
     if editing {
         tool = rich::toolbar(ui, pal);
-        let rows = if e.notes.is_empty() { 3 } else { 5 };
+        let rows = if let Some(h) = fill { ((h - 60.0) / (base * 1.35)).max(5.0) as usize } else if e.notes.is_empty() { 3 } else { 5 };
         let prev = egui::text_edit::TextEditState::load(&ctx, id).and_then(|st| st.cursor.char_range());
         // pictures always on a line of their own, with a line after to type on
         if let Some((t, c)) = md::tidy_pictures(&e.notes, prev.map_or(0, |r| r.primary.index.0)) {
-            e.notes = t;
+            *e.notes = t;
             set_cursor(&ctx, c, c);
         }
         let before = e.notes.clone();
@@ -1764,7 +1941,7 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             job.wrap.max_width = wrap;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        let out = egui::TextEdit::multiline(&mut e.notes)
+        let out = egui::TextEdit::multiline(&mut *e.notes)
             .id(id)
             .hint_text("Notes: details, links, anything. # heading, **bold**, - bullets; paste pictures with Ctrl+V")
             .desired_rows(rows)
@@ -1773,9 +1950,9 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             .show(ui);
         let r = out.response;
         let shown = e.notes.clone();
-        if e.focus_notes {
+        if *e.focus {
             r.request_focus();
-            e.focus_notes = false;
+            *e.focus = false;
         }
         // the pictures, drawn over their (empty, picture-high) rows
         let wrap = out.galley.job.wrap.max_width;
@@ -1798,10 +1975,10 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             }
         }
         let mut cur = out.cursor_range.map(|cr| cr.primary.index.0);
-        if e.notes != before {
+        if *e.notes != before {
             // cutting into a picture takes the whole picture
             if let Some((t, c)) = md::guard_pictures(&before, &e.notes) {
-                e.notes = t;
+                *e.notes = t;
                 cur = Some(c);
                 set_cursor(&ctx, c, c);
             }
@@ -1810,7 +1987,7 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
                 && let Some(c) = cur
                 && let Some((t, c2)) = md::continue_list(&e.notes, c)
             {
-                e.notes = t;
+                *e.notes = t;
                 set_cursor(&ctx, c2, c2);
             }
             ctx.request_repaint();
@@ -1824,7 +2001,7 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             ctx.request_repaint();
         }
         if r.lost_focus() && tool.is_none() && !e.notes.trim().is_empty() {
-            e.notes_edit = false;
+            *e.edit = false;
         }
     } else {
         let frame = egui::Frame::new().fill(pal.bg).stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 6));
@@ -1836,11 +2013,11 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             .inner;
         match act {
             Some(ViewAct::Edit) => {
-                e.notes_edit = true;
-                e.focus_notes = true;
+                *e.edit = true;
+                *e.focus = true;
             }
             Some(ViewAct::Toggle(n)) => {
-                e.notes = md::toggle_check(&e.notes, n);
+                *e.notes = md::toggle_check(&e.notes, n);
                 // a tick counts straight away, like ticking a step
                 let (iid, notes) = (e.id, e.notes.trim_end().to_string());
                 store::update(|d| {
@@ -1892,14 +2069,14 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
         Some(Tool::Wrap(m)) => {
             let (a, b) = cursor(&ctx, e.notes.chars().count());
             let (t, na, nb) = md::toggle_wrap(&e.notes, a, b, m);
-            e.notes = t;
+            *e.notes = t;
             set_cursor(&ctx, na, nb);
             ctx.memory_mut(|m| m.request_focus(id));
         }
         Some(Tool::Line(st)) => {
             let (a, b) = cursor(&ctx, e.notes.chars().count());
             let (t, na, nb) = md::toggle_lines(&e.notes, a, b, st);
-            e.notes = t;
+            *e.notes = t;
             set_cursor(&ctx, na, nb);
             ctx.memory_mut(|m| m.request_focus(id));
         }
@@ -1910,7 +2087,7 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
         let (_, mut c) = if editing { cursor(&ctx, len) } else { (len, len) };
         for n in &new_pics {
             let (t, nc) = md::insert_picture(&e.notes, c, n);
-            e.notes = t;
+            *e.notes = t;
             c = nc;
         }
         set_cursor(&ctx, c, c);
