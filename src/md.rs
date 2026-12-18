@@ -444,9 +444,182 @@ pub fn toggle_check(text: &str, n: usize) -> String {
     out.join("\n")
 }
 
+// ---------------------------------------------------------------- pictures while typing
+//
+// In the notes box a picture is drawn over its own line, and acts like one block: the cursor
+// sits before it (the start of its line) or after it (the start of the next line), never inside
+// its text, and deleting into it removes the whole picture.
+
+/// Each picture line: its character range (without the line break) and the picture's name.
+pub fn picture_spans(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = vec![];
+    let mut at = 0;
+    for l in text.split('\n') {
+        let n = chars(l);
+        if let Kind::Picture(name) = line(l).kind {
+            out.push((at..at + n, name));
+        }
+        at += n + 1;
+    }
+    out
+}
+
+/// Put every picture on a line of its own, with a line after it. Returns the new text and the
+/// cursor (character position), or None when nothing needed changing.
+pub fn tidy_pictures(text: &str, c: usize) -> Option<(String, usize)> {
+    if !text.contains("](img:") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut nc = c;
+    let mut at = 0; // character position in the old text
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut changed = false;
+    for (k, l) in lines.iter().enumerate() {
+        let last = k + 1 == lines.len();
+        // a picture with text either side of it on the same line
+        let found = l.find("![").and_then(|i| {
+            let rest = &l[i..];
+            let end = rest.find(')')? + 1;
+            picture(&rest[..end]).map(|_| (i, i + end))
+        });
+        match found {
+            Some((a, b)) if a > 0 || b < l.len() => {
+                changed = true;
+                let (pre, tok, post) = (&l[..a], &l[a..b], &l[b..]);
+                let (pc, tc) = (chars(pre), chars(tok));
+                // a line break goes in before the picture (when text is there) and after it
+                if !pre.is_empty() {
+                    out.push_str(pre);
+                    out.push('\n');
+                    if c > at + pc {
+                        nc += 1;
+                    }
+                }
+                out.push_str(tok);
+                // and a line break after it, unless the line already ends there
+                if !post.is_empty() || last {
+                    out.push('\n');
+                    if c >= at + pc + tc {
+                        nc += 1;
+                    }
+                }
+                out.push_str(post);
+            }
+            _ => out.push_str(l),
+        }
+        if !last {
+            out.push('\n');
+        } else if matches!(line(l).kind, Kind::Picture(_)) {
+            // the last line is a picture: a line after it to type on
+            out.push('\n');
+            changed = true;
+        }
+        at += chars(l) + 1;
+    }
+    changed.then_some((out, nc))
+}
+
+/// After an edit: when it cut into a picture's text (or the line break after it), the whole
+/// picture goes instead. Returns the fixed text and cursor, or None when no picture was touched.
+pub fn guard_pictures(old: &str, new: &str) -> Option<(String, usize)> {
+    let o: Vec<char> = old.chars().collect();
+    let n: Vec<char> = new.chars().collect();
+    let mut p = 0;
+    while p < o.len() && p < n.len() && o[p] == n[p] {
+        p += 1;
+    }
+    let mut s = 0;
+    while s < o.len() - p && s < n.len() - p && o[o.len() - 1 - s] == n[n.len() - 1 - s] {
+        s += 1;
+    }
+    let (mut ra, mut rb) = (p, o.len() - s);
+    if ra == rb {
+        return None; // only typed, nothing removed
+    }
+    let mut hit = false;
+    for (r, _) in picture_spans(old) {
+        // the picture's line with its line break
+        let (la, lb) = (r.start, (r.end + 1).min(o.len()));
+        if ra < lb && rb > la {
+            hit = true;
+            ra = ra.min(la);
+            rb = rb.max(lb);
+        }
+    }
+    if !hit {
+        return None;
+    }
+    let ins: String = n[p..n.len() - s].iter().collect();
+    let text: String = o[..ra].iter().collect::<String>() + &ins + &o[rb..].iter().collect::<String>();
+    Some((text, ra + chars(&ins)))
+}
+
+/// A cursor that landed inside a picture's text moves to just before or after the picture,
+/// whichever way it was going (`prev` is where it was).
+pub fn snap_cursor(text: &str, prev: Option<usize>, c: usize) -> Option<usize> {
+    for (r, _) in picture_spans(text) {
+        if c > r.start && c <= r.end {
+            let total = chars(text);
+            let after = (r.end + 1).min(total);
+            return Some(if prev.is_some_and(|p| p <= r.start) || prev.is_none() { after } else { r.start });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const P: &str = "![picture](img:0123456789abcdef01.png)";
+
+    #[test]
+    fn pictures_keep_their_own_line() {
+        // pasted into the middle of a line: text, picture, text on three lines
+        let t = format!("ab{P}cd");
+        let (t2, c) = tidy_pictures(&t, 2 + chars(P)).unwrap();
+        assert_eq!(t2, format!("ab\n{P}\ncd"));
+        assert_eq!(c, 3 + chars(P) + 1); // just after the picture, on the "cd" line
+        // a picture last gets a line after it
+        assert_eq!(tidy_pictures(&format!("x\n{P}"), 0).unwrap().0, format!("x\n{P}\n"));
+        assert_eq!(tidy_pictures(&format!("x\n{P}\ny"), 1), None);
+        // typing at the very start of a picture line
+        let (t3, c3) = tidy_pictures(&format!("hi{P}\n"), 2).unwrap();
+        assert_eq!(t3, format!("hi\n{P}\n"));
+        assert_eq!(c3, 2);
+    }
+
+    #[test]
+    fn pictures_go_whole() {
+        let old = format!("a\n{P}\nb");
+        let after = 2 + chars(P) + 1; // start of the "b" line
+        // Backspace just after the picture
+        let mut v: Vec<char> = old.chars().collect();
+        v.remove(after - 1);
+        let new: String = v.into_iter().collect();
+        assert_eq!(guard_pictures(&old, &new), Some(("a\nb".into(), 2)));
+        // Delete just before it
+        let new = format!("a\n{}\nb", &P[1..]);
+        assert_eq!(guard_pictures(&old, &new), Some(("a\nb".into(), 2)));
+        // ordinary typing elsewhere is left alone
+        assert_eq!(guard_pictures(&old, &format!("ax\n{P}\nb")), None);
+        assert_eq!(guard_pictures(&old, &format!("\n{P}\nb")), None);
+    }
+
+    #[test]
+    fn cursor_steps_over_pictures() {
+        let t = format!("a\n{P}\nb");
+        let start = 2;
+        let end = 2 + chars(P);
+        // right arrow from before the picture: after it
+        assert_eq!(snap_cursor(&t, Some(start), start + 1), Some(end + 1));
+        // left arrow from after it: before it
+        assert_eq!(snap_cursor(&t, Some(end + 1), end), Some(start));
+        // before and after are fine as they are
+        assert_eq!(snap_cursor(&t, None, start), None);
+        assert_eq!(snap_cursor(&t, None, end + 1), None);
+    }
 
     #[test]
     fn lines() {

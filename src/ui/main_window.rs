@@ -1744,8 +1744,23 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
     if editing {
         tool = rich::toolbar(ui, pal);
         let rows = if e.notes.is_empty() { 3 } else { 5 };
+        let prev = egui::text_edit::TextEditState::load(&ctx, id).and_then(|st| st.cursor.char_range());
+        // pictures always on a line of their own, with a line after to type on
+        if let Some((t, c)) = md::tidy_pictures(&e.notes, prev.map_or(0, |r| r.primary.index.0)) {
+            e.notes = t;
+            set_cursor(&ctx, c, c);
+        }
+        let before = e.notes.clone();
+        let mut sizes: std::collections::HashMap<String, Vec2> = Default::default();
+        let mut texs: std::collections::HashMap<String, egui::TextureHandle> = Default::default();
+        for n in md::pictures(&e.notes) {
+            if let Some(t) = pics.get(&ctx, &n) {
+                sizes.insert(n.clone(), t.size_vec2());
+                texs.insert(n, t);
+            }
+        }
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-            let mut job = rich::edit_job(buf.as_str(), pal, base);
+            let mut job = rich::edit_job(buf.as_str(), pal, base, &sizes, wrap);
             job.wrap.max_width = wrap;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -1757,9 +1772,22 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             .layouter(&mut layouter)
             .show(ui);
         let r = out.response;
+        let shown = e.notes.clone();
         if e.focus_notes {
             r.request_focus();
             e.focus_notes = false;
+        }
+        // the pictures, drawn over their (empty, picture-high) rows
+        let wrap = out.galley.job.wrap.max_width;
+        let painter = ui.painter().with_clip_rect(out.text_clip_rect.expand(2.0));
+        for (range, name) in md::picture_spans(&shown) {
+            let (Some(t), Some(sz)) = (texs.get(&name), sizes.get(&name)) else { continue };
+            let row = out.galley.pos_from_cursor(CCursor::new(range.start));
+            let s = rich::pic_size(*sz, wrap);
+            let at = out.galley_pos + Vec2::new(2.0, row.min.y + 4.0);
+            let rect = egui::Rect::from_min_size(at, s);
+            painter.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         }
         if r.has_focus() {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
@@ -1768,28 +1796,32 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::I)) {
                 tool = Some(Tool::Wrap("*"));
             }
-            // Enter in a list carries the list on (or ends it on an empty item)
-            if r.changed()
-                && ui.input(|i| i.key_pressed(Key::Enter))
-                && let Some(cr) = out.cursor_range
-                && let Some((t, c)) = md::continue_list(&e.notes, cr.primary.index.0)
-            {
+        }
+        let mut cur = out.cursor_range.map(|cr| cr.primary.index.0);
+        if e.notes != before {
+            // cutting into a picture takes the whole picture
+            if let Some((t, c)) = md::guard_pictures(&before, &e.notes) {
                 e.notes = t;
+                cur = Some(c);
                 set_cursor(&ctx, c, c);
             }
-        }
-        // pictures in the notes, small, so it's clear they're there while typing
-        let names = md::pictures(&e.notes);
-        if !names.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for n in &names {
-                    if let Some(t) = pics.get(&ctx, n) {
-                        let sz = t.size_vec2();
-                        let s = sz * (48.0 / sz.y.max(1.0));
-                        ui.add(egui::Image::new((t.id(), s.min(Vec2::new(160.0, 48.0)))).corner_radius(4)).on_hover_text("Shows in place when you click away from the notes");
-                    }
-                }
-            });
+            // Enter in a list carries the list on (or ends it on an empty item)
+            if ui.input(|i| i.key_pressed(Key::Enter))
+                && let Some(c) = cur
+                && let Some((t, c2)) = md::continue_list(&e.notes, c)
+            {
+                e.notes = t;
+                set_cursor(&ctx, c2, c2);
+            }
+            ctx.request_repaint();
+        } else if let Some(cr) = out.cursor_range
+            && prev.is_some_and(|p| p.primary.index != cr.primary.index)
+            && let Some(c) = md::snap_cursor(&e.notes, prev.map(|p| p.primary.index.0), cr.primary.index.0)
+        {
+            // the cursor steps over a picture as if it were one letter (selections too)
+            let keep = if cr.primary.index == cr.secondary.index { c } else { cr.secondary.index.0 };
+            set_cursor(&ctx, keep, c);
+            ctx.request_repaint();
         }
         if r.lost_focus() && tool.is_none() && !e.notes.trim().is_empty() {
             e.notes_edit = false;
@@ -1882,7 +1914,9 @@ fn notes_box(ui: &mut egui::Ui, e: &mut Editor, pal: &Pal, scale: f32, pics: &mu
             c = nc;
         }
         set_cursor(&ctx, c, c);
-        // show it in place straight away
-        e.notes_edit = false;
+        // straight back to typing, just after the picture
+        if editing {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
 }
