@@ -15,19 +15,20 @@ fn heading_size(level: u8, base: f32) -> f32 {
     }
 }
 
-/// How big a picture shows in the notes box, for a box `wrap` wide.
-pub fn pic_size(tex: Vec2, wrap: f32) -> Vec2 {
+/// How big a picture shows in the notes box: never wider than the box (`wrap`) or taller than
+/// `max_h`, and never bigger than it really is.
+pub fn pic_size(tex: Vec2, wrap: f32, max_h: f32) -> Vec2 {
     let w = tex.x.min((wrap - 4.0).max(40.0)).max(1.0);
     let mut s = tex * (w / tex.x.max(1.0));
-    if s.y > 300.0 {
-        s *= 300.0 / s.y;
+    if s.y > max_h {
+        s *= max_h / s.y;
     }
     s
 }
 
 /// The notes box's text, styled: headings bigger, bold bold, marks faint. A picture whose size
 /// is known (`sizes`, by name) becomes an empty row as tall as the picture, painted over after.
-pub fn edit_job(text: &str, pal: &Pal, base: f32, sizes: &HashMap<String, Vec2>, wrap: f32) -> LayoutJob {
+pub fn edit_job(text: &str, pal: &Pal, base: f32, sizes: &HashMap<String, Vec2>, wrap: f32, max_h: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let fmt = |size: f32, family: FontFamily, color: Color32| egui::TextFormat { font_id: FontId::new(size, family), color, ..Default::default() };
     for raw in text.split_inclusive('\n') {
@@ -43,7 +44,7 @@ pub fn edit_job(text: &str, pal: &Pal, base: f32, sizes: &HashMap<String, Vec2>,
         if let Kind::Picture(name) = &p.kind
             && let Some(sz) = sizes.get(name)
         {
-            let h = pic_size(*sz, wrap).y + 8.0;
+            let h = pic_size(*sz, wrap, max_h).y + 8.0;
             let tf = egui::TextFormat { font_id: FontId::proportional(1.0), color: Color32::TRANSPARENT, line_height: Some(h), ..Default::default() };
             job.append(raw, 0.0, tf);
             continue;

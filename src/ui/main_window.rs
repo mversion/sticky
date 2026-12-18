@@ -509,10 +509,13 @@ impl MainApp {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                // the formatting buttons stay put while the notes scroll
+                let tool = super::rich::toolbar(ui, &pal);
+                ui.add_space(2.0);
                 let h = ui.available_height();
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    notes_box(ui, NotesRef { id: p.id, notes: &mut p.notes, edit: &mut p.edit, focus: &mut p.focus }, &pal, scale, pics, hwnd, Some(h));
+                    notes_box(ui, NotesRef { id: p.id, notes: &mut p.notes, edit: &mut p.edit, focus: &mut p.focus }, &pal, scale, pics, hwnd, Some(h), Some(tool));
                 });
             });
             if ui.input(|i| i.viewport().close_requested()) {
@@ -866,7 +869,7 @@ impl MainApp {
                         });
                     });
                 } else {
-                    notes_box(ui, NotesRef { id: e.id, notes: &mut e.notes, edit: &mut e.notes_edit, focus: &mut e.focus_notes }, &pal, s.font_scale, pics, hwnd, None);
+                    notes_box(ui, NotesRef { id: e.id, notes: &mut e.notes, edit: &mut e.notes_edit, focus: &mut e.focus_notes }, &pal, s.font_scale, pics, hwnd, None, None);
                 }
                 let links = crate::parse::links(&format!("{} {}", e.text, e.notes));
                 if !links.is_empty() {
@@ -1896,7 +1899,7 @@ struct NotesRef<'a> {
 
 /// The open item's notes: formatted, and a styled Markdown box with a toolbar while typing.
 /// Pictures come in by pasting (Ctrl+V), dropping files on the window or the picture button.
-fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut super::rich::Pics, hwnd: Option<HWND>, fill: Option<f32>) {
+fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut super::rich::Pics, hwnd: Option<HWND>, fill: Option<f32>, bar: Option<Option<super::rich::Tool>>) {
     use super::rich::{self, Tool, ViewAct};
     use crate::md;
     use egui::text::{CCursor, CCursorRange};
@@ -1916,10 +1919,19 @@ fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut s
     };
     let mut new_pics: Vec<String> = vec![];
 
+    // pictures fit the box: 300 high docked, most of the window when popped out
+    let max_h = fill.map_or(300.0, |h| (h - 40.0).max(200.0));
     let editing = *e.edit || e.notes.trim().is_empty();
-    let mut tool = None;
+    // the toolbar: drawn here, or (pop-out window) above the scrolling notes, passed in
+    let mut tool = bar.flatten();
+    if tool.is_some() && !editing {
+        *e.edit = true;
+        *e.focus = true;
+    }
     if editing {
-        tool = rich::toolbar(ui, pal);
+        if bar.is_none() {
+            tool = rich::toolbar(ui, pal);
+        }
         let rows = if let Some(h) = fill { ((h - 60.0) / (base * 1.35)).max(5.0) as usize } else if e.notes.is_empty() { 3 } else { 5 };
         let prev = egui::text_edit::TextEditState::load(&ctx, id).and_then(|st| st.cursor.char_range());
         // pictures always on a line of their own, with a line after to type on
@@ -1937,7 +1949,7 @@ fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut s
             }
         }
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-            let mut job = rich::edit_job(buf.as_str(), pal, base, &sizes, wrap);
+            let mut job = rich::edit_job(buf.as_str(), pal, base, &sizes, wrap, max_h);
             job.wrap.max_width = wrap;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -1956,11 +1968,12 @@ fn notes_box(ui: &mut egui::Ui, e: NotesRef, pal: &Pal, scale: f32, pics: &mut s
         }
         // the pictures, drawn over their (empty, picture-high) rows
         let wrap = out.galley.job.wrap.max_width;
-        let painter = ui.painter().with_clip_rect(out.text_clip_rect.expand(2.0));
+        // clipped to the notes box (the text's own area is narrow when the notes are mostly pictures)
+        let painter = ui.painter().with_clip_rect(r.rect.shrink(1.0).intersect(ui.clip_rect()));
         for (range, name) in md::picture_spans(&shown) {
             let (Some(t), Some(sz)) = (texs.get(&name), sizes.get(&name)) else { continue };
             let row = out.galley.pos_from_cursor(CCursor::new(range.start));
-            let s = rich::pic_size(*sz, wrap);
+            let s = rich::pic_size(*sz, wrap, max_h);
             let at = out.galley_pos + Vec2::new(2.0, row.min.y + 4.0);
             let rect = egui::Rect::from_min_size(at, s);
             painter.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
