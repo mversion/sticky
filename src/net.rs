@@ -274,3 +274,36 @@ mod tests {
         assert!(Url::parse("").is_none());
     }
 }
+
+/// GET a public web page the way a browser would (redirects followed): the address it ended up
+/// at and up to `max` bytes of it. For looking up a shared link's title.
+pub fn fetch_page(full: &str, max: usize) -> Result<(String, Vec<u8>), String> {
+    let full = full.split('#').next().unwrap_or(full);
+    let u = Url::parse(full).ok_or("bad address")?;
+    let path = full.find("://").and_then(|i| full[i + 3..].find('/').map(|j| full[i + 3 + j..].to_string())).unwrap_or_else(|| "/".into());
+    let base = Url { base: String::new(), ..u };
+    let r = open(&base, "GET", &path)?;
+    let head = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36\r\nAccept-Language: en\r\n";
+    let code = send(&r, head, &[])?;
+    if !(200..300).contains(&code) {
+        return Err(format!("HTTP {code}"));
+    }
+    let mut len = 0u32;
+    unsafe { WinHttpQueryOption(r.req.0, WINHTTP_OPTION_URL, std::ptr::null_mut(), &mut len) };
+    let mut buf = vec![0u16; len as usize / 2 + 1];
+    let fin = if len > 0 && unsafe { WinHttpQueryOption(r.req.0, WINHTTP_OPTION_URL, buf.as_mut_ptr() as *mut c_void, &mut len) } != 0 {
+        String::from_utf16_lossy(&buf[..len as usize / 2]).trim_end_matches('\0').to_string()
+    } else {
+        full.to_string()
+    };
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    while out.len() < max {
+        let mut n = 0u32;
+        if unsafe { WinHttpReadData(r.req.0, chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, &mut n) } == 0 || n == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..n as usize]);
+    }
+    Ok((fin, out))
+}

@@ -18,6 +18,7 @@
 
 mod beeper;
 mod sync;
+mod titles;
 mod daemon;
 mod ha;
 mod icon;

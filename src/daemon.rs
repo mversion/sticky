@@ -134,6 +134,7 @@ pub fn run() {
     crate::ha::start();
     crate::beeper::start();
     crate::sync::start();
+    crate::titles::start();
     {
         let keep: Vec<String> = store::load().items.iter().filter(|i| !i.done).filter_map(|i| i.picture.clone()).collect();
         crate::picture::prune(30, &keep);
