@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.OffsetDateTime
 
 /**
@@ -91,6 +92,16 @@ fun ShareSheet(shared: Shared.Content, onDone: (Boolean) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    // apps like Reddit share only the link: look up the real title in place of the site's name
+    val link = remember { Regex("""https?://\S+""").find(shared.notes)?.value }
+    var looking by remember { mutableStateOf(link != null && Titles.weak(shared.title, link)) }
+    LaunchedEffect(Unit) {
+        if (!looking || link == null) return@LaunchedEffect
+        val t = withContext(Dispatchers.IO) { Titles.lookup(link) }
+        if (t != null && text == shared.title) text = t
+        looking = false
+    }
+
     // same reading as the add box: "tomorrow 4pm", "#later", "!high" in the title mean something
     LaunchedEffect(text) {
         preview = null
@@ -113,8 +124,12 @@ fun ShareSheet(shared: Shared.Content, onDone: (Boolean) -> Unit) {
         if (busy || text.isBlank()) return
         busy = true
         scope.launch {
+            // Add pressed while the title is still being looked up: give it a moment
+            if (looking && text == shared.title) withTimeoutOrNull(3000) { while (looking) delay(100) }
+            // (the preview resets whenever the text changes, so it always matches what's there)
+            val (title, pre) = text to preview
             withContext(Dispatchers.IO) {
-                val parsed = (preview ?: Actions.parse(text)).let { if (note) it.copy(kind = "note", remind = false) else it }
+                val parsed = (pre ?: Actions.parse(title)).let { if (note) it.copy(kind = "note", remind = false) else it }
                 Actions.add(parsed.copy(category = folder), null, notes.trim())
                 Account.shareFolder = folder
             }
@@ -125,7 +140,7 @@ fun ShareSheet(shared: Shared.Content, onDone: (Boolean) -> Unit) {
     ModalBottomSheet(onDismissRequest = { onDone(false) }, sheetState = sheet) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).navigationBarsPadding().imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Add to Sticky", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(if (note) "Note" else "Task") }, maxLines = 4)
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text((if (note) "Note" else "Task") + if (looking) " · finding the title…" else "") }, maxLines = 4)
             p?.let { pp ->
                 val chips = buildList {
                     if (!note) pp.due?.let { add((if (pp.remind) "⏰ " else "") + Actions.describe(it, pp.allDay)) }
