@@ -226,6 +226,10 @@ pub fn new_alert(text: &str, detail: &str, source: &str) -> Item {
     }
 }
 
+/// An end this close to the last alert is the print that alert was for: the alert's time is kept in
+/// whole seconds and by this PC's clock, so Home Assistant's own time can be slightly later.
+const SAME_END_SECS: f64 = 60.0;
+
 /// From a state history (oldest first): the last change from printing or paused to an end state.
 fn print_end_in_history(list: &[Value]) -> Option<(String, f64)> {
     let mut busy = false;
@@ -241,6 +245,11 @@ fn print_end_in_history(list: &[Value]) -> Option<(String, f64)> {
         }
     }
     end
+}
+
+/// Whether a print that ended at `at` is a different one from the last alert's, at `since`.
+fn is_new_end(at: f64, since: f64) -> bool {
+    at > since + SAME_END_SECS
 }
 
 /// Pull an `open: rustdesk:<id>` (or `beeper:<chat>`) line out of a notification: (text
@@ -581,7 +590,8 @@ impl Session<'_> {
         let path = format!("/api/history/period/{}?filter_entity_id={id}&end_time={}&minimal_response&no_attributes", iso(from), iso(now + 60.0));
         let body = net::get(&self.conn.url, &path, Some(&self.conn.token))?;
         let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-        Ok(print_end_in_history(v.get(0).and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[])))
+        let end = print_end_in_history(v.get(0).and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]));
+        Ok(end.filter(|(_, at)| is_new_end(*at, since)))
     }
 
     fn setup_doorbell(&mut self, list: &[Value], cameras: &[String], s: &Settings) -> Vec<String> {
@@ -800,6 +810,20 @@ mod tests {
         assert_eq!(got.map(|g| g.1 as i64), Some(DateTime::parse_from_rfc3339("2026-11-27T03:00:00+11:00").unwrap().timestamp()));
         // still printing: nothing yet
         assert_eq!(print_end_in_history(&h(&[("complete", "2026-11-27T01:00:00+11:00"), ("printing", "2026-11-27T02:00:00+11:00")])), None);
+    }
+
+    #[test]
+    fn restart_does_not_repeat_the_last_print() {
+        let ts = |t: &str| DateTime::parse_from_rfc3339(t).unwrap().timestamp() as f64;
+        let h = |v: &[(&str, &str)]| v.iter().map(|(s, t)| json!({"state": s, "last_changed": t})).collect::<Vec<_>>();
+        // alerted at 01:06:49 for a print that ended at 01:06:49.9; Home Assistant restarted at 08:55.
+        // The history from 01:06:49 opens with the last moment of that same print.
+        let since = ts("2026-12-24T01:06:49+11:00");
+        let end = print_end_in_history(&h(&[("printing", "2026-12-24T01:06:49+11:00"), ("complete", "2026-12-24T01:06:49.900804+11:00"), ("unavailable", "2026-12-24T08:55:30+11:00"), ("complete", "2026-12-24T08:56:20+11:00")]));
+        assert!(!is_new_end(end.unwrap().1, since));
+        // a later print that ended while Sticky was away still counts
+        let end = print_end_in_history(&h(&[("printing", "2026-12-24T01:06:49+11:00"), ("complete", "2026-12-24T01:06:49.900804+11:00"), ("printing", "2026-12-24T02:00:00+11:00"), ("complete", "2026-12-24T03:00:00+11:00")]));
+        assert!(is_new_end(end.unwrap().1, since));
     }
 
     #[test]
