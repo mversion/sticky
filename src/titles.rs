@@ -148,7 +148,8 @@ pub fn fix_items() -> usize {
         .items
         .iter()
         .filter_map(|i| {
-            let link = crate::parse::links(&format!("{} {}", i.text, i.notes)).into_iter().next()?;
+            // web pages only: an app link (claude://) has no page to read a title from
+            let link = crate::parse::links(&format!("{} {}", i.text, i.notes)).into_iter().find(|l| !crate::parse::is_app_link(l))?;
             weak(&i.text, &link).then(|| (i.id, i.text.clone(), link))
         })
         .collect();

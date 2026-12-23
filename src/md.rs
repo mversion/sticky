@@ -168,12 +168,16 @@ pub fn spans(s: &str) -> Vec<Span> {
         let at = |p: &str| s[i..].starts_with(p);
         let base = Fmt { bold, italic, strike, ..Default::default() };
         let mark = Fmt { marker: true, ..base };
-        if (at("https://") || at("http://")) && word_start(i) {
+        // web addresses, and the app links parse.rs lists (`claude://…`): no other scheme
+        let app = at("claude://");
+        if (at("https://") || at("http://") || app) && word_start(i) {
             let end = s[i..].find(char::is_whitespace).map_or(s.len(), |n| i + n);
             let url_end = i + s[i..end].trim_end_matches(['.', ',', ')', ';', ':', '!', '?', '\'', '"', '>']).len();
-            push(&mut out, i..url_end, Fmt { link: true, ..base }, Some(s[i..url_end].to_string()));
-            i = url_end;
-            continue;
+            if !app || crate::parse::is_app_link(&s[i..url_end]) {
+                push(&mut out, i..url_end, Fmt { link: true, ..base }, Some(s[i..url_end].to_string()));
+                i = url_end;
+                continue;
+            }
         }
         if at("`")
             && let Some(n) = s[i + 1..].find('`')
@@ -211,7 +215,7 @@ pub fn spans(s: &str) -> Vec<Span> {
             let t_end = i + close;
             if let Some(p) = s[t_end + 2..].find(')') {
                 let url = &s[t_end + 2..t_end + 2 + p];
-                if (url.starts_with("http://") || url.starts_with("https://")) && !url.contains(char::is_whitespace) {
+                if (url.starts_with("http://") || url.starts_with("https://") || (url.starts_with("claude://") && crate::parse::is_app_link(url))) && !url.contains(char::is_whitespace) {
                     push(&mut out, i..i + 1, mark, None);
                     push(&mut out, i + 1..t_end, Fmt { link: true, ..base }, Some(url.to_string()));
                     push(&mut out, t_end..t_end + 3 + p, mark, None);
@@ -655,6 +659,32 @@ mod tests {
         assert_eq!(strip("5 * 3 = 15 and 2*x"), "5 * 3 = 15 and 2*x");
         assert_eq!(strip("[Docs](https://d.com) here"), "Docs here");
         assert_eq!(strip("snake_case_name stays"), "snake_case_name stays");
+    }
+
+    #[test]
+    fn claude_links() {
+        let l = "claude://claude.ai/epitaxy/local_a9d21be1-0aee-450c-858f-458a2ee58408";
+        let link_urls = |s: &str| -> Vec<(String, String)> { spans(s).into_iter().filter(|x| x.fmt.link).map(|x| (s[x.range].to_string(), x.url.unwrap_or_default())).collect() };
+        // bare, on its own line or in a sentence
+        assert_eq!(link_urls(l), vec![(l.to_string(), l.to_string())]);
+        let s = format!("Open ({l}). Then https://e.com/a");
+        assert_eq!(link_urls(&s), vec![(l.to_string(), l.to_string()), ("https://e.com/a".into(), "https://e.com/a".into())]);
+        assert_eq!(spans(&s).iter().map(|x| x.range.len()).sum::<usize>(), s.len());
+        // as a Markdown link
+        let s = format!("[the session]({l}) is pinned");
+        assert_eq!(link_urls(&s), vec![("the session".to_string(), l.to_string())]);
+        assert_eq!(strip(&s), "the session is pinned");
+        // no other scheme becomes a link, bare or in brackets
+        for other in ["file:///C:/Windows/System32/calc.exe", "ms-settings://privacy", "rustdesk://123456789", "javascript://alert(1)", "claudex://claude.ai/a", "claude:/claude.ai/a"] {
+            assert!(link_urls(other).is_empty(), "{other}");
+            let s = format!("[click]({other})");
+            assert!(link_urls(&s).is_empty(), "{other}");
+            assert_eq!(strip(&s), s);
+        }
+        // nor a Claude address with quotes or other marks in it
+        assert!(link_urls("claude://claude.ai/a\"b").is_empty());
+        assert!(link_urls("[x](claude://claude.ai/a\"--flag)").is_empty());
+        assert!(link_urls("notclaude://claude.ai/a").is_empty());
     }
 
     #[test]

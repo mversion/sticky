@@ -161,7 +161,7 @@ fn inline(ui: &mut egui::Ui, body: &str, size: f32, heading: bool, color: Color3
             }
             match sp.url {
                 Some(url) => {
-                    ui.hyperlink_to(rt.underline(), &url).on_hover_text(&url);
+                    super::hyperlink(ui, rt.underline(), &url).on_hover_text(&url);
                 }
                 None => {
                     // not selectable, so a click on the words opens the notes for typing

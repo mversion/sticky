@@ -348,6 +348,29 @@ pub fn folder_look(s: &Settings, name: &str) -> (&'static str, Option<Color32>) 
     (g, st.and_then(|x| hex(&x.color)))
 }
 
+/// Open a link someone clicked. A web address goes to the browser as before. An app link
+/// (`claude://…`, see parse.rs) goes to the Windows shell, which starts the app registered for
+/// it: egui's own opener would start the web browser with it instead.
+pub fn open_link(ctx: &egui::Context, url: &str) {
+    if crate::parse::is_app_link(url) {
+        let _ = crate::win::open_url(url);
+    } else {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+/// Underlined link text that opens `url` with `open_link` (in place of `ui.hyperlink_to`).
+pub fn hyperlink(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, url: &str) -> egui::Response {
+    if !crate::parse::is_app_link(url) {
+        return ui.hyperlink_to(text, url);
+    }
+    let r = ui.link(text);
+    if r.clicked() || r.middle_clicked() {
+        open_link(ui.ctx(), url);
+    }
+    r
+}
+
 pub fn chip(ui: &mut egui::Ui, glyph: &str, text: &str, c: Color32) {
     egui::Frame::new()
         .fill(c.gamma_multiply(0.14))
@@ -597,7 +620,7 @@ pub fn item_row(ui: &mut egui::Ui, it: &Item, pal: &Pal, s: &Settings, o: &RowOp
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if b.clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            open_link(ui.ctx(), url);
         }
     }
     if act == RowAct::None && resp.clicked() && !on_link {

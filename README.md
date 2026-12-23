@@ -50,6 +50,9 @@ An optional always-on-top sticky note shows open items and what got done today.
 - folder: `#upnext`, `#later`, `#today`, `#someday` (prefixes work: `#up`); other `#words` become tags
 - `note: …` makes a note (no tick box); anything added on the Notes page is a note
 - web addresses (`https://…`, `www.…`) stay as typed and show as clickable link chips
+- a Claude session link (`claude://claude.ai/epitaxy/local_…`) is a link too, in the text or the
+  notes: it shows as a "Claude session" chip and opens that session in the Claude desktop app.
+  No other app link is clickable (`file://`, `ms-settings://` and the rest stay plain text)
 
 Click an item to edit it: notes, steps (ticking the last step ticks the item off; a repeating one moves to its next time with its steps cleared), when, pop-up, repeat, folder, priority, type. Steps can be ticked on the reminder pop-up too.
 

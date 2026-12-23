@@ -374,7 +374,7 @@ impl eframe::App for Popup {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(icon(ic::LINK, 12.0, pal.dim));
                     for l in &links {
-                        ui.hyperlink_to(RichText::new(crate::parse::link_label(l)).color(pal.blue), l).on_hover_text(l.as_str());
+                        hyperlink(ui, RichText::new(crate::parse::link_label(l)).color(pal.blue), l).on_hover_text(l.as_str());
                     }
                 });
             }

@@ -49,13 +49,34 @@ struct Tok {
     used: bool,
 }
 
-/// A word that is a web address: `https://…`, `http://…` or `www.…`.
-pub fn is_link(w: &str) -> bool {
-    let w = w.trim_start_matches(['(', '<', '[', '"', '\'']).to_lowercase();
-    (w.starts_with("https://") || w.starts_with("http://") || w.starts_with("www.")) && w.len() > 8
+/// Links that open an app instead of a web page. A short, fixed list and nothing else: items
+/// sync between devices and alerts arrive from webhooks, so a link in them must not be able to
+/// start just any program. `claude://` opens a session in the Claude desktop app.
+const APP_SCHEMES: [&str; 1] = ["claude://"];
+
+/// Starts like an app link (see `is_app_link` for the full check).
+fn app_scheme(w: &str) -> bool {
+    let w = w.to_ascii_lowercase();
+    APP_SCHEMES.iter().any(|s| w.starts_with(s))
 }
 
-/// The web addresses in some text, ready to open (`www.` gets `https://`).
+/// A whole app link, such as `claude://claude.ai/epitaxy/local_…`: one of the schemes above,
+/// then plain address characters only. It goes to the Windows shell as it is, so quotes,
+/// spaces and other marks make it no link at all.
+pub fn is_app_link(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    APP_SCHEMES
+        .iter()
+        .any(|s| low.strip_prefix(s).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/?#&=%:@+".contains(&b))))
+}
+
+/// A word that is an address: `https://…`, `http://…`, `www.…` or an app link (`claude://…`).
+pub fn is_link(w: &str) -> bool {
+    let w = w.trim_start_matches(['(', '<', '[', '"', '\'']).to_lowercase();
+    ((w.starts_with("https://") || w.starts_with("http://") || w.starts_with("www.")) && w.len() > 8) || APP_SCHEMES.iter().any(|s| w.starts_with(s) && w.len() > s.len())
+}
+
+/// The addresses in some text, ready to open (`www.` gets `https://`).
 pub fn links(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for w in text.split_whitespace() {
@@ -63,6 +84,9 @@ pub fn links(text: &str) -> Vec<String> {
             continue;
         }
         let w = w.trim_start_matches(['(', '<', '[', '"', '\'']).trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '>', ']', '"', '\'']);
+        if app_scheme(w) && !is_app_link(w) {
+            continue;
+        }
         let url = if w.to_lowercase().starts_with("www.") { format!("https://{w}") } else { w.to_string() };
         if !out.contains(&url) {
             out.push(url);
@@ -71,8 +95,13 @@ pub fn links(text: &str) -> Vec<String> {
     out
 }
 
-/// A short label for a link chip: the host and the start of the path.
+/// A short label for a link chip: the host and the start of the path. A Claude link is one
+/// long id, so it says what it opens instead.
 pub fn link_label(url: &str) -> String {
+    if app_scheme(url) {
+        let rest = url.split_once("://").map_or("", |x| x.1).to_ascii_lowercase();
+        return if rest.starts_with("claude.ai/epitaxy/") { "Claude session" } else { "Claude link" }.to_string();
+    }
     let s = url.split_once("://").map(|x| x.1).unwrap_or(url).trim_start_matches("www.").trim_end_matches('/');
     if s.chars().count() > 32 { format!("{}…", s.chars().take(31).collect::<String>()) } else { s.to_string() }
 }
@@ -862,5 +891,33 @@ mod tests {
         assert_eq!(r.text, "https://example.com/a");
         assert_eq!(links("see (www.abc.com/x), and https://a.io/b."), vec!["https://www.abc.com/x".to_string(), "https://a.io/b".into()]);
         assert_eq!(link_label("https://www.example.com/some/very/long/path/that/goes/on"), "example.com/some/very/long/path…");
+    }
+
+    #[test]
+    fn claude_links() {
+        let l = "claude://claude.ai/epitaxy/local_a9d21be1-0aee-450c-858f-458a2ee58408";
+        assert!(is_link(l));
+        assert!(is_app_link(l));
+        // found in notes, on a line of its own or inside a sentence, beside web links
+        assert_eq!(links(&format!("Session: \"Zendesk\"\n{l}\n\nOr see https://a.io/b.")), vec![l.to_string(), "https://a.io/b".into()]);
+        assert_eq!(links(&format!("open ({l}), then wait")), vec![l.to_string()]);
+        assert_eq!(link_label(l), "Claude session");
+        assert_eq!(link_label("claude://claude.ai/new"), "Claude link");
+        // the words around it are still read: the link stays text and keeps its case
+        let r = p(&format!("check {l} tomorrow"));
+        assert_eq!(r.text, format!("Check {l}"));
+        assert_eq!(r.due.map(|d| d.date()), Some(now().date() + Duration::days(1)));
+        assert_eq!(p(l).text, l);
+        // only the listed schemes: nothing else with :// in it is a link
+        for other in ["file:///C:/Windows/System32/calc.exe", "ms-settings://privacy", "rustdesk://123456789", "javascript://alert(1)", "claudex://claude.ai/a", "xclaude://claude.ai/a", "claude:/claude.ai/a", "claude://"] {
+            assert!(!is_link(other), "{other}");
+            assert!(!is_app_link(other), "{other}");
+            assert!(links(&format!("see {other} now")).is_empty(), "{other}");
+        }
+        // an address with quotes or other marks in it is not handed to Windows
+        for bad in ["claude://claude.ai/a\"b", "claude://claude.ai/a\"--flag", "claude://claude.ai/a|b", "claude://claude.ai/a\\b", "claude://claude.ai/a<b", "claude://claude.ai/ä"] {
+            assert!(!is_app_link(bad), "{bad}");
+            assert!(links(&format!("see {bad} now")).is_empty(), "{bad}");
+        }
     }
 }
